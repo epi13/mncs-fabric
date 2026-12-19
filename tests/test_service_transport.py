@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,8 +34,15 @@ from tests.test_transport import _certificates
 
 
 class _BackgroundRefreshBackend:
-    def __init__(self) -> None:
+    def __init__(self, workers: list[dict[str, object]] | None = None) -> None:
         self.calls: list[tuple[float | None, float | None]] = []
+        self.workers = workers or [
+            {
+                "worker_id": "background-worker",
+                "availability": "AVAILABLE",
+                "refresh": "PASS",
+            }
+        ]
 
     def refresh_fleet(
         self,
@@ -45,13 +53,7 @@ class _BackgroundRefreshBackend:
         self.calls.append((operation_deadline, per_worker_deadline))
         return {
             "outcome": "PASS",
-            "workers": [
-                {
-                    "worker_id": "background-worker",
-                    "availability": "AVAILABLE",
-                    "refresh": "PASS",
-                }
-            ],
+            "workers": self.workers,
         }
 
     def close(self) -> None:
@@ -96,6 +98,100 @@ class ServiceTransportTests(unittest.TestCase):
         self.assertEqual(
             self.service.config.public_dict()["capability_refresh_seconds"], 240.0
         )
+
+    def test_background_capability_refresh_records_fresh_worker_description(self) -> None:
+        worker_root = Path(self.temp.name) / "capability-refresh-fixture"
+        worker_root.mkdir()
+        worker = LocalWorker(
+            "capability-refresh-fixture",
+            worker_root,
+            Path(self.temp.name) / "capability-worker.jsonl",
+        )
+        self.service._worker_client = _BackgroundRefreshBackend(
+            [
+                {
+                    "worker_id": worker.worker_id,
+                    "availability": "AVAILABLE",
+                    "refresh": "PASS",
+                    "description": worker.description(),
+                }
+            ]
+        )
+
+        self.service._refresh_capability_inventory_once()
+        observations = self.service.capability_ledger.records(
+            record_type="worker.capability-observation"
+        )
+        self.assertEqual(len(observations), 1)
+        observation = observations[0]["record"]
+        self.assertEqual(observation["worker_identity"], worker.worker_id)
+        self.assertEqual(observation["observation_class"], "worker-observed")
+        self.assertTrue(
+            observation["observation_source"].startswith(
+                "authenticated-worker-description:"
+            )
+        )
+        self.assertEqual(observation["attestation"], "NOT_ASSERTED")
+        self.assertTrue(
+            any(
+                item["kind"] == "runtime"
+                and item["namespace"] == "language"
+                and item["name"] == "python"
+                for item in observation["capabilities"]
+            )
+        )
+        self.assertTrue(
+            all("path" not in item for item in observation["capabilities"])
+        )
+        background = self.service._worker_registry_report["background_refresh"]
+        self.assertEqual(background["capability_observations_updated"], 1)
+
+        self.service._refresh_capability_inventory_once()
+        self.assertEqual(
+            len(
+                self.service.capability_ledger.records(
+                    record_type="worker.capability-observation"
+                )
+            ),
+            1,
+        )
+        background = self.service._worker_registry_report["background_refresh"]
+        self.assertEqual(background["capability_observations_unchanged"], 1)
+
+    def test_background_capability_refresh_does_not_renew_stale_description(self) -> None:
+        worker_root = Path(self.temp.name) / "stale-capability-refresh-fixture"
+        worker_root.mkdir()
+        worker = LocalWorker(
+            "stale-capability-refresh-fixture",
+            worker_root,
+            Path(self.temp.name) / "stale-capability-worker.jsonl",
+        )
+        description = worker.description()
+        description["captured_at"] = (
+            datetime.now(timezone.utc) - timedelta(minutes=10)
+        ).isoformat().replace("+00:00", "Z")
+        description.pop("description_identity")
+        description = attach_identity(description, "description_identity")
+        self.service._worker_client = _BackgroundRefreshBackend(
+            [
+                {
+                    "worker_id": worker.worker_id,
+                    "availability": "AVAILABLE",
+                    "refresh": "PASS",
+                    "description": description,
+                }
+            ]
+        )
+
+        self.service._refresh_capability_inventory_once()
+        self.assertEqual(
+            self.service.capability_ledger.records(
+                record_type="worker.capability-observation"
+            ),
+            [],
+        )
+        background = self.service._worker_registry_report["background_refresh"]
+        self.assertEqual(background["capability_observations_updated"], 0)
 
     def test_capability_refresh_interval_must_expire_before_observation_age(self) -> None:
         with self.assertRaises(ValidationError):

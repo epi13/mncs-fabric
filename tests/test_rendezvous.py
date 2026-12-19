@@ -9,18 +9,23 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from mncs_fabric.artifacts import build_manifest
 from mncs_fabric.bundles import build_bundle_archive
 from mncs_fabric.contracts import ConsumerContext
 from mncs_fabric.enrollment import TrustStore, certificate_fingerprint
-from mncs_fabric.errors import ProtocolError
+from mncs_fabric.errors import ProtocolError, TransportTimeoutError
 from mncs_fabric.models import validate_job_plan
 from mncs_fabric.api import FabricAdminClient, FabricClient
 from mncs_fabric.controller_service import ControllerConfig, ControllerService
 from mncs_fabric.lifecycle import LifecycleStore
-from mncs_fabric.rendezvous import RendezvousCoordinator
+from mncs_fabric.rendezvous import RendezvousCoordinator, RendezvousSession
+from mncs_fabric.protocol import make_envelope
+from mncs_fabric.canonical import sha256_identity
 from mncs_fabric.targets import ExecutionTargetReference
 from mncs_fabric.transport import TLSRendezvousServer, TLSRendezvousWorker
 from mncs_fabric.worker import LocalWorker
@@ -43,6 +48,180 @@ def _certificates(root: Path) -> dict[str, Path]:
 
 
 class RendezvousTests(unittest.TestCase):
+    def test_late_rendezvous_response_cannot_complete_a_new_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worker_root = root / "worker"
+            worker_root.mkdir()
+            worker = LocalWorker(
+                "rendezvous-timeout-fixture",
+                worker_root,
+                root / "worker.jsonl",
+            )
+            description = worker.description()
+            session = RendezvousSession(
+                SimpleNamespace(command_timeout=1.0),
+                worker.worker_id,
+                "session-timeout-fixture",
+                1,
+                "sha256:" + "a" * 64,
+                description,
+            )
+
+            def envelope(message_type: str, request_id: str) -> dict[str, object]:
+                created = datetime.now(timezone.utc)
+                expires = created + timedelta(minutes=1)
+                created_text = created.isoformat().replace("+00:00", "Z")
+                expires_text = expires.isoformat().replace("+00:00", "Z")
+                if message_type == "worker.describe.request":
+                    payload = {
+                        "description_request_identity": sha256_identity(
+                            {"request_id": request_id}
+                        )
+                    }
+                else:
+                    payload = {"description": description}
+                return make_envelope(
+                    message_type,
+                    controller_id="controller-timeout-fixture",
+                    worker_id=worker.worker_id,
+                    request_id=request_id,
+                    job_id="worker-description",
+                    nonce="nonce-" + request_id + "-fixture",
+                    payload=payload,
+                    created_at=created_text,
+                    expires_at=expires_text,
+                )
+
+            with self.assertRaises(TransportTimeoutError):
+                session.submit(
+                    envelope("worker.describe.request", "timed-out-description"),
+                    timeout=0.01,
+                )
+
+            outcome: dict[str, object] = {}
+
+            def submit_next() -> None:
+                try:
+                    outcome["response"] = session.submit(
+                        envelope("worker.describe.request", "current-description"),
+                        timeout=1.0,
+                    )
+                except BaseException as exc:
+                    outcome["error"] = exc
+
+            pending_thread = threading.Thread(target=submit_next, daemon=True)
+            pending_thread.start()
+            deadline = time.monotonic() + 1.0
+            while session._pending is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(
+                session._pending[0]["request_id"], "current-description"
+            )
+
+            session.complete(
+                envelope("worker.describe.result", "timed-out-description")
+            )
+            self.assertEqual(
+                session._pending[0]["request_id"], "current-description"
+            )
+            current_response = envelope(
+                "worker.describe.result", "current-description"
+            )
+            session.complete(current_response)
+            pending_thread.join(timeout=1)
+            self.assertFalse(pending_thread.is_alive())
+            self.assertNotIn("error", outcome)
+            self.assertEqual(outcome["response"], current_response)
+
+    def test_description_refresh_uses_a_new_request_identity_each_time(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worker_root = root / "worker"
+            worker_root.mkdir()
+            worker = LocalWorker(
+                "rendezvous-description-fixture",
+                worker_root,
+                root / "worker.jsonl",
+            )
+            membership = {
+                worker.worker_id: {
+                    "worker_id": worker.worker_id,
+                    "membership_status": "ENROLLED",
+                }
+            }
+            coordinator = RendezvousCoordinator(
+                "controller-description-fixture",
+                root / "rendezvous.jsonl",
+                known_workers={},
+                membership_provider=lambda: membership,
+            )
+            opening = {
+                "request_id": "open-description-fixture",
+                "payload": {"description": worker.description()},
+            }
+            coordinator.open(
+                worker.worker_id, "sha256:" + "a" * 64, opening
+            )
+
+            with patch(
+                "mncs_fabric.controller.NetworkController.describe_via",
+                side_effect=[worker.description(), worker.description()],
+            ) as describe:
+                coordinator.refresh_description(
+                    worker.worker_id, timeout_seconds=1.0
+                )
+                coordinator.refresh_description(
+                    worker.worker_id, timeout_seconds=1.0
+                )
+
+            request_ids = [
+                call.kwargs["request_id"] for call in describe.call_args_list
+            ]
+            self.assertEqual(len(request_ids), 2)
+            self.assertNotEqual(request_ids[0], request_ids[1])
+
+    def test_description_refresh_refuses_revoked_membership(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worker_root = root / "worker"
+            worker_root.mkdir()
+            worker = LocalWorker(
+                "rendezvous-revoked-description-fixture",
+                worker_root,
+                root / "worker.jsonl",
+            )
+            membership = {
+                worker.worker_id: {
+                    "worker_id": worker.worker_id,
+                    "membership_status": "ENROLLED",
+                }
+            }
+            coordinator = RendezvousCoordinator(
+                "controller-revoked-description-fixture",
+                root / "rendezvous.jsonl",
+                known_workers={},
+                membership_provider=lambda: membership,
+            )
+            opening = {
+                "request_id": "open-revoked-description-fixture",
+                "payload": {"description": worker.description()},
+            }
+            accepted = coordinator.open(
+                worker.worker_id, "sha256:" + "a" * 64, opening
+            )
+            membership[worker.worker_id] = {
+                "worker_id": worker.worker_id,
+                "membership_status": "REVOKED",
+            }
+
+            with self.assertRaisesRegex(ProtocolError, "membership is not active"):
+                coordinator.refresh_description(
+                    worker.worker_id, timeout_seconds=1.0
+                )
+            session_id = accepted["payload"]["session_id"]
+            self.assertTrue(coordinator.sessions[session_id].closed)
+
     @unittest.skipUnless(os.name == "posix", "persistent consumer transport is POSIX-only")
     def test_approved_enrollment_automatically_authorizes_rendezvous_membership(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -243,7 +422,7 @@ class RendezvousTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertTrue(service.rendezvous_ready)
             client = TLSRendezvousWorker(worker, "127.0.0.1", rendezvous_port, ca_file=cert["ca"], client_cert=cert["client"], client_key=cert["client_key"], controller_id="controller-service-rendezvous", worker_id=worker.worker_id, trust_store=worker_trust, heartbeat_seconds=0.5, timeout=2)
-            worker_thread = threading.Thread(target=client.run, kwargs={"max_seconds": 12}, daemon=True)
+            worker_thread = threading.Thread(target=client.run, kwargs={"max_seconds": 24}, daemon=True)
             worker_thread.start()
             consumer = FabricClient.connect(
                 config.socket_path_value, client_identity="test-consumer", timeout=15
@@ -261,6 +440,30 @@ class RendezvousTests(unittest.TestCase):
             self.assertTrue(status["fleet"]["workers"], diagnostic)
             self.assertEqual(status["fleet"]["workers"][0]["worker_id"], worker.worker_id)
             self.assertEqual(consumer.fleet()[0]["availability"], "AVAILABLE")
+            refreshed_workers = consumer.refresh_workers()
+            self.assertEqual(
+                refreshed_workers[0]["refresh"],
+                "PASS",
+                {
+                    "refreshed_workers": refreshed_workers,
+                    "worker_error": client.last_error,
+                    "server_error": (
+                        service._rendezvous_server.last_error
+                        if service._rendezvous_server is not None
+                        else None
+                    ),
+                },
+            )
+            capability_inventory = consumer.capability_inventory(worker.worker_id)
+            self.assertEqual(capability_inventory["status"], "CURRENT")
+            refreshed_observation = capability_inventory["observation"]
+            self.assertEqual(
+                refreshed_observation["observation_class"], "worker-observed"
+            )
+            self.assertIn(
+                "Partial worker-description inventory",
+                refreshed_observation["status_reason"],
+            )
             admin_for_capabilities = FabricAdminClient.connect(config.admin_socket_path_value)
             try:
                 observation = admin_for_capabilities.ingest_capability_observation(

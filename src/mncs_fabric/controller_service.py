@@ -32,7 +32,13 @@ from .capabilities import (
 )
 from .contracts import CONSUMER_RESULT_SCHEMA
 from .bundle_transfer import BundleCache
-from .errors import FabricError, ProtocolError, StorageError, ValidationError
+from .errors import (
+    FabricError,
+    ProtocolError,
+    StorageError,
+    TransportTimeoutError,
+    ValidationError,
+)
 from .lifecycle import LifecycleStore, default_lifecycle_path, default_state_dir
 from .node import utc_now
 from .models import validate_job_plan
@@ -46,6 +52,7 @@ from .targets import (
 )
 from .target_index import TargetEvidenceIndex
 from .transport import TLSRendezvousServer
+from .worker_state import validate_worker_description, worker_description_is_fresh
 
 CONTROLLER_CONFIG_SCHEMA = "mncs-fabric.controller-config.v0.4"
 CONTROLLER_SERVICE_SCHEMA = "mncs-fabric.controller-service.v0.1"
@@ -302,6 +309,7 @@ class ControllerService:
         )
         self._stop = Event()
         self._capability_refresh_lock = Lock()
+        self._capability_observation_lock = Lock()
         self._capability_refresh_thread: Thread | None = None
         self._worker_client: Any | None = None
         self._worker_registry_report: dict[str, Any] | None = None
@@ -931,23 +939,29 @@ class ControllerService:
     def _refresh_capability_inventory_once(self) -> None:
         """Refresh worker capability evidence without blocking service reads.
 
-        A background probe updates the durable worker observation ledger through
-        the same classified fleet-refresh API used by ``fleet.refresh``. A
-        failed or skipped probe only records diagnostics; the normal projection
-        still marks old observations stale or unknown.
+        Fresh authenticated worker descriptions supply a bounded baseline
+        inventory of the reported Python runtime and executable names. This is
+        a partial worker-reported observation, not an attestation or a scan of
+        provider-specific models and services. Failed, skipped, or stale
+        descriptions never make an older observation current.
         """
 
-        if self._worker_client is None:
-            return
         refresher = getattr(self._worker_client, "refresh_fleet", None)
-        if not callable(refresher) or not self._capability_refresh_lock.acquire(blocking=False):
+        if (
+            not callable(refresher) and not self.rendezvous_ready
+        ) or not self._capability_refresh_lock.acquire(blocking=False):
             return
         try:
-            report = dict(
-                refresher(
+            report = (
+                dict(refresher(
                     operation_deadline=BACKGROUND_REFRESH_OPERATION_DEADLINE_SECONDS,
                     per_worker_deadline=BACKGROUND_REFRESH_PER_WORKER_DEADLINE_SECONDS,
-                )
+                ))
+                if callable(refresher)
+                else {"outcome": "UNKNOWN", "workers": []}
+            )
+            observation_updates = self._record_worker_description_capabilities(
+                report.get("workers")
             )
             workers = []
             for worker in report.get("workers") or []:
@@ -966,6 +980,9 @@ class ControllerService:
                     "observed_at": utc_now(),
                     "outcome": report.get("outcome", "UNKNOWN"),
                     "workers": workers,
+                    "capability_observations_updated": observation_updates["updated"],
+                    "capability_observations_unchanged": observation_updates["unchanged"],
+                    "capability_observations_skipped": observation_updates["skipped"],
                 },
             }
         except Exception as exc:
@@ -979,6 +996,157 @@ class ControllerService:
             }
         finally:
             self._capability_refresh_lock.release()
+
+    @staticmethod
+    def _worker_description_capability_observation(
+        worker: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        """Normalize the bounded runtime/tool facts in one fresh worker report."""
+
+        worker_id = worker.get("worker_id")
+        description = worker.get("description")
+        if (
+            not isinstance(worker_id, str)
+            or worker.get("availability") != "AVAILABLE"
+            or not isinstance(description, dict)
+        ):
+            return None
+        checked = validate_worker_description(
+            description, expected_worker_id=worker_id
+        )
+        if not worker_description_is_fresh(
+            checked, max_age_seconds=MAX_CAPABILITY_AGE_SECONDS
+        ):
+            return None
+
+        node = checked["node"]
+        capabilities: list[dict[str, Any]] = []
+        python_version = node.get("python_version")
+        if isinstance(python_version, str) and python_version:
+            capabilities.append({
+                "kind": "runtime",
+                "namespace": "language",
+                "name": "python",
+                "version": python_version,
+            })
+        tools = node.get("tools")
+        if isinstance(tools, dict):
+            capabilities.extend(
+                {
+                    "kind": "tool",
+                    "namespace": "host-executable",
+                    "name": name,
+                }
+                for name in sorted(tools)
+            )
+        if not capabilities:
+            return None
+
+        observation = build_capability_observation(
+            worker_identity=worker_id,
+            capabilities=capabilities,
+            availability="AVAILABLE",
+            captured_at=checked["captured_at"],
+            observation_source=(
+                "authenticated-worker-description:"
+                + checked["description_identity"]
+            ),
+            status_reason=(
+                "Partial worker-description inventory: Python runtime and "
+                "executable names only; provider models, services, and "
+                "executable versions were not queried."
+            ),
+            observation_class="worker-observed",
+        )
+        if not capability_observation_is_fresh(
+            observation, max_age_seconds=MAX_CAPABILITY_AGE_SECONDS
+        ):
+            return None
+        return observation
+
+    def _record_worker_description_capabilities(
+        self,
+        reported_workers: object,
+        *,
+        worker_ids: list[str] | None = None,
+    ) -> dict[str, int]:
+        """Append fresh, authenticated descriptions as worker-observed facts.
+
+        Rendezvous descriptions are included because those workers need not be
+        present in the controller's direct-endpoint registry. A targeted refresh
+        only considers the requested identities. The durable observation time is
+        the worker's capture time; reading an old description cannot renew it.
+        """
+
+        candidates: list[Mapping[str, Any]] = []
+        if isinstance(reported_workers, list):
+            candidates.extend(
+                item for item in reported_workers if isinstance(item, Mapping)
+            )
+        if self.rendezvous_ready and self._rendezvous is not None:
+            try:
+                candidates.extend(
+                    item for item in self._rendezvous.states()
+                    if isinstance(item, Mapping)
+                )
+            except Exception:
+                # Keep the explicit refresh result and its existing diagnostics;
+                # a failed rendezvous read must not discard direct observations.
+                pass
+
+        selected_ids = set(worker_ids) if worker_ids is not None else None
+        newest: dict[str, dict[str, Any]] = {}
+        skipped = 0
+        for worker in candidates:
+            worker_id = worker.get("worker_id")
+            if not isinstance(worker_id, str):
+                skipped += 1
+                continue
+            if selected_ids is not None and worker_id not in selected_ids:
+                continue
+            try:
+                observation = self._worker_description_capability_observation(
+                    worker
+                )
+            except ValidationError:
+                skipped += 1
+                continue
+            if observation is None:
+                continue
+            captured = datetime.fromisoformat(
+                observation["captured_at"].replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+            previous = newest.get(worker_id)
+            if previous is None:
+                newest[worker_id] = observation
+                continue
+            previous_captured = datetime.fromisoformat(
+                previous["captured_at"].replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+            if captured > previous_captured:
+                newest[worker_id] = observation
+
+        updated = 0
+        unchanged = 0
+        if newest:
+            with self._capability_observation_lock:
+                self._load_latest_capability_cache()
+                for worker_id, observation in newest.items():
+                    previous = self._latest_capability_cache.get(worker_id)
+                    if (
+                        previous is not None
+                        and previous.get("capability_observation_identity")
+                        == observation["capability_observation_identity"]
+                    ):
+                        unchanged += 1
+                        continue
+                    self.capability_ledger.append(
+                        "worker.capability-observation", observation
+                    )
+                    updated += 1
+                if updated:
+                    self._load_latest_capability_cache()
+        return {"updated": updated, "unchanged": unchanged, "skipped": skipped}
 
     def _capability_refresh_loop(self) -> None:
         """Keep capability observations inside their bounded freshness window."""
@@ -1079,6 +1247,140 @@ class ControllerService:
                 results.append({"worker_id": worker_id, "disposition": "UNKNOWN", "error": str(exc)})
         return {"workers": results, "count": len(results)}
 
+    def _refresh_rendezvous_descriptions(
+        self,
+        report: dict[str, Any],
+        request: Mapping[str, Any],
+        *,
+        worker_ids: list[str] | None,
+        operation_budget: float,
+        per_worker_budget: float | None,
+    ) -> None:
+        """Refresh active rendezvous workers over their existing TLS sessions."""
+
+        if not self.rendezvous_ready or self._rendezvous is None:
+            return
+        from .fleet_refresh import (
+            DEFAULT_PER_WORKER_DEADLINE_SECONDS,
+            MIN_WORKER_DEADLINE_SECONDS,
+            annotate_refresh,
+            classify_refresh_outcome,
+            operation_deadline_seconds,
+            per_worker_deadline_seconds,
+            remaining_request_seconds,
+        )
+
+        raw_rows = report.get("workers")
+        rows = {
+            str(item["worker_id"]): dict(item)
+            for item in raw_rows or []
+            if isinstance(item, dict) and item.get("worker_id")
+        }
+        selected = set(worker_ids) if worker_ids is not None else None
+        direct_pass = {
+            identity
+            for identity, item in rows.items()
+            if item.get("refresh") == "PASS"
+        }
+        states = [
+            item for item in self._rendezvous.states()
+            if isinstance(item, dict)
+            and item.get("worker_id")
+            and (selected is None or str(item["worker_id"]) in selected)
+        ]
+        active = []
+        for state in states:
+            worker_id = str(state["worker_id"])
+            if worker_id in direct_pass:
+                continue
+            if state.get("availability") == "AVAILABLE":
+                active.append(state)
+                continue
+            if worker_id not in rows:
+                status = (
+                    "UNAVAILABLE"
+                    if state.get("availability") == "UNAVAILABLE"
+                    else "UNKNOWN"
+                )
+                rows[worker_id] = annotate_refresh(
+                    state,
+                    status=status,
+                    diagnostic="worker has no active rendezvous session",
+                )
+
+        unknown_targets = (
+            sorted(selected - (set(rows) | {str(item["worker_id"]) for item in states}))
+            if selected is not None
+            else []
+        )
+        for worker_id in unknown_targets:
+            rows[worker_id] = annotate_refresh(
+                {"worker_id": worker_id, "availability": "UNKNOWN", "available": False},
+                status="UNKNOWN",
+                diagnostic="worker is not registered with the rendezvous controller",
+            )
+
+        configured = (
+            per_worker_budget
+            if per_worker_budget is not None
+            else DEFAULT_PER_WORKER_DEADLINE_SECONDS
+        )
+        for index, state in enumerate(active):
+            worker_id = str(state["worker_id"])
+            remaining = min(
+                operation_budget,
+                operation_deadline_seconds(remaining_request_seconds(request)),
+            )
+            remaining_targets = len(active) - index
+            budget = per_worker_deadline_seconds(
+                remaining_operation=remaining / max(1, remaining_targets),
+                configured=configured,
+            )
+            if budget < MIN_WORKER_DEADLINE_SECONDS:
+                rows[worker_id] = annotate_refresh(
+                    state,
+                    status="TIMEOUT",
+                    deadline_fired="operation",
+                    diagnostic="remaining fleet refresh budget is below the per-worker bound",
+                )
+                continue
+            try:
+                self._rendezvous.refresh_description(
+                    worker_id, timeout_seconds=budget
+                )
+                rows[worker_id] = annotate_refresh(
+                    {"worker_id": worker_id, "availability": "AVAILABLE", "available": True},
+                    status="PASS",
+                )
+            except TransportTimeoutError as exc:
+                rows[worker_id] = annotate_refresh(
+                    state,
+                    status="TIMEOUT",
+                    deadline_fired="worker",
+                    diagnostic=str(exc),
+                )
+            except (FabricError, OSError, TimeoutError) as exc:
+                current = next(
+                    (
+                        item for item in self._rendezvous.states()
+                        if item.get("worker_id") == worker_id
+                    ),
+                    state,
+                )
+                status = (
+                    "UNAVAILABLE"
+                    if current.get("availability") == "UNAVAILABLE"
+                    else "UNKNOWN"
+                )
+                rows[worker_id] = annotate_refresh(
+                    current,
+                    status=status,
+                    diagnostic=str(exc),
+                )
+
+        report["workers"] = [rows[identity] for identity in sorted(rows)]
+        report["outcome"] = classify_refresh_outcome(report["workers"])
+
     def _refresh_fleet(self, request: Mapping[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
         from .fleet_refresh import (
             annotate_refresh,
@@ -1158,6 +1460,16 @@ class ControllerService:
                 service_deadline_seconds=remaining,
                 operation_deadline_seconds_value=operation_budget,
             )
+        self._refresh_rendezvous_descriptions(
+            report,
+            request,
+            worker_ids=worker_ids,
+            operation_budget=operation_budget,
+            per_worker_budget=per_worker_budget,
+        )
+        self._record_worker_description_capabilities(
+            report.get("workers"), worker_ids=worker_ids
+        )
         projected, _registry = self._worker_backend_status(refresh=False)
         if worker_ids is not None:
             wanted = set(worker_ids)
@@ -1955,7 +2267,7 @@ class ControllerService:
                 # consumer socket, so a Windows consumer fallback must not
                 # suppress a configured rendezvous listener.
                 rendezvous_server = None
-            if self._worker_client is not None:
+            if self.worker_backend_enabled:
                 self._capability_refresh_thread = Thread(
                     target=self._capability_refresh_loop,
                     daemon=True,

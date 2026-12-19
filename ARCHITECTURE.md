@@ -45,6 +45,18 @@ classified `TIMEOUT` and retains last-known availability instead of expiring
 the service request as `UNKNOWN`. Worker reachability, capability-inventory
 freshness, and model inventory are distinct observations.
 
+For workers available only through an authenticated rendezvous session,
+`fleet.refresh` sends the existing typed `worker.describe.request` over that
+session using the same service and per-worker deadline bounds. Active lifecycle
+membership is checked before the request. A fresh response updates the live
+session description and capability ledger; its worker-observed baseline is
+limited to the reported Python runtime version and executable names. It does
+not query provider models, services, or executable versions. The observation
+retains the worker capture time, is explicitly partial and unattested, and an
+old description cannot become current merely because the controller rereads
+it. The background capability refresh also projects fresh descriptions from
+active direct and rendezvous worker reports.
+
 Running-service capabilities are advertised in `service_capabilities`, not
 only the package version. A newer source talking to an older controller must
 report `restart_required` instead of generic compatibility.

@@ -1,7 +1,7 @@
 {
  "schema_version": "mncs-family.repository-manifest/v0alpha1",
  "repository": "mncs-fabric",
- "revision": 3,
+ "revision": 4,
  "manifest_location": "in-repository",
  "authority": {
   "note": "Fabric owns bounded execution, artifact manifests, capability observations, and cross-host reconciliation; it does not define MNCS, issue conformance, evaluate independently, or establish protected custody."
@@ -35,7 +35,10 @@
       "-s",
       "tests"
      ],
-     "timeout_seconds": 600
+     "timeout_seconds": 600,
+     "environment": {
+      "PYTHONPATH": "src"
+     }
     }
    }
   ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -17,7 +18,7 @@ from .node import capability_names
 from .protocol import make_envelope, validate_envelope
 from .scheduler import WorkerSlot, schedule
 from .store import FabricLedger, iter_ledger_records
-from .worker_state import validate_worker_description
+from .worker_state import validate_worker_description, worker_description_is_fresh
 
 RENDEZVOUS_SCHEMA = "mncs-fabric.worker-rendezvous.v0.1"
 
@@ -70,8 +71,10 @@ class _SessionTransport:
     def __init__(self, session: "RendezvousSession") -> None:
         self.session = session
 
-    def request(self, envelope: dict[str, object]) -> dict[str, object]:
-        return self.session.submit(envelope)
+    def request(
+        self, envelope: dict[str, object], *, timeout: float | None = None
+    ) -> dict[str, object]:
+        return self.session.submit(envelope, timeout=timeout)
 
 
 class RendezvousSession:
@@ -86,6 +89,7 @@ class RendezvousSession:
         self.closed = False
         self._condition = threading.Condition()
         self._pending: tuple[dict[str, object], dict[str, object] | None, BaseException | None] | None = None
+        self._timed_out_requests: deque[str] = deque(maxlen=128)
 
     @property
     def transport(self) -> _SessionTransport:
@@ -100,9 +104,23 @@ class RendezvousSession:
                 return None
             return self._pending[0]
 
+    def update_description(self, description: Mapping[str, Any]) -> None:
+        checked = validate_worker_description(
+            description, expected_worker_id=self.worker_id
+        )
+        with self._condition:
+            if self.closed:
+                raise ProtocolError("worker rendezvous session is closed")
+            self.description = checked
+            self.last_seen = time.monotonic()
+
     def complete(self, response: Mapping[str, object]) -> None:
         checked = validate_envelope(response)
         with self._condition:
+            request_id = str(checked.get("request_id") or "")
+            if request_id in self._timed_out_requests:
+                self._timed_out_requests.remove(request_id)
+                return
             pending = self._pending
             if pending is None:
                 raise ProtocolError("worker returned a response without a pending rendezvous command")
@@ -125,6 +143,7 @@ class RendezvousSession:
             while self._pending is not None and self._pending[1] is None and self._pending[2] is None and not self.closed:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    self._timed_out_requests.append(str(command["request_id"]))
                     self._pending = None
                     raise TransportTimeoutError("worker rendezvous command timed out")
                 self._condition.wait(remaining)
@@ -203,7 +222,13 @@ class RendezvousCoordinator:
             if material_description_key(session.description) != old_key:
                 self._record("description_changed", session)
             return self._ack(session, command)
-        if message["message_type"] in {"execution.result", "bundle.response", "dispatch.ack", "replay.disposition"}:
+        if message["message_type"] in {
+            "execution.result",
+            "bundle.response",
+            "dispatch.ack",
+            "replay.disposition",
+            "worker.describe.result",
+        }:
             session.complete(message)
             return self._ack(session, None)
         raise ProtocolError("worker rendezvous message type is unsupported")
@@ -262,6 +287,47 @@ class RendezvousCoordinator:
                 "liveness": "FRESH" if fresh else "STALE",
             })
         return result
+
+    def refresh_description(
+        self, worker_id: str, *, timeout_seconds: float
+    ) -> dict[str, Any]:
+        """Request one fresh description through an active authenticated session."""
+
+        if not worker_id or timeout_seconds <= 0:
+            raise ValidationError("rendezvous description refresh bounds are invalid")
+        with self._lock:
+            session = next(
+                (
+                    candidate for candidate in self.sessions.values()
+                    if candidate.worker_id == worker_id and not candidate.closed
+                ),
+                None,
+            )
+            membership = self._known_workers().get(worker_id)
+            if session is None:
+                raise ProtocolError("worker has no active rendezvous session")
+            if not self._member_allowed(membership):
+                session.close()
+                self._record("revoked", session)
+                raise ProtocolError("worker Fabric membership is not active")
+
+        from .controller import NetworkController
+
+        network = NetworkController(self.controller_id, self.ledger.path)
+        network.remote_descriptions[worker_id] = dict(session.description)
+        description = network.describe_via(
+            session.transport,
+            worker_id=worker_id,
+            request_id="describe-" + secrets.token_hex(16),
+            timeout=timeout_seconds,
+        )
+        if not worker_description_is_fresh(description):
+            raise ProtocolError("worker description response is stale")
+        old_key = material_description_key(session.description)
+        session.update_description(description)
+        if material_description_key(description) != old_key:
+            self._record("description_changed", session)
+        return description
 
     def dispatch(self, plan: object, manifest: object, *, worker_id: str | None = None, replicas: int = 1, request_id: str | None = None, challenge: dict[str, Any] | None = None, consumer_context: dict[str, Any] | None = None, execution_bundle_archive: Path | None = None, placement: Mapping[str, Any] | None = None, runtime_observation: Mapping[str, Any] | None = None, runtime_capability_observation: Mapping[str, Any] | None = None, expected_session_id: str | None = None, expected_session_generation: int | None = None) -> list[dict[str, Any]]:
         from .api import _consumer_result

@@ -40,6 +40,16 @@ report to an enrolled logical worker; it is not attestation or independent
 observation. The controller keeps every description/resource snapshot as
 immutable history and expires availability after a bounded lease.
 
+`fleet.refresh` may request a new description from a rendezvous-only worker
+over its existing mutually authenticated TLS session. The request is a fixed
+protocol message, is authorized only while lifecycle membership is active, and
+has a bounded per-worker timeout. Each refresh uses a unique request identity;
+a late response to a timed-out request is discarded without satisfying a
+later in-flight request. This path adds no listener and no shell or command
+execution. An enrolled worker can still lie in its description, and the
+controller's resulting Python/tool inventory remains a partial worker claim,
+not attestation or proof that an executable works.
+
 The management plane adds worker inventory, desired-state documents, typed
 maintenance actions, and certification. These travel on the existing enrolled
 mTLS protocol. Desired state is not a shell script: unknown action types and
