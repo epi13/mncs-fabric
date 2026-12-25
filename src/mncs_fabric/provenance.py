@@ -26,9 +26,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from typing import Any
 
 EVIDENCE_SCHEMA_VERSION = "0.2.0"
+SUPPORTED_EVIDENCE_SCHEMA_VERSIONS = frozenset({"0.2.0", "0.3.0"})
 PRODUCER_NAME = "mncs-fabric"
 
 _LEGAL_LIMITATIONS = [
@@ -48,6 +50,8 @@ def _jcs(value: Any) -> bytes:
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value).encode("ascii")
     if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            raise ValueError(f"non-finite float cannot be encoded in canonical JSON: {value!r}")
         if value == 0:
             return b"0"
         if value.is_integer():
@@ -91,16 +95,25 @@ def build_provenance_evidence(
     parent_evidence_ids: list[str] | None = None,
     origin_proposal: dict[str, Any] | None = None,
     rights_manifest_reference: str | None = None,
+    schema_version: str = EVIDENCE_SCHEMA_VERSION,
 ) -> dict[str, Any]:
     """Project one execution into a rights/provenance evidence record.
 
     ``record`` is an ``mncs-fabric.execution-record.v0.1`` document. ``receipt``
     is the optional typed ``mncs-execution-receipt`` companion.
+    ``schema_version`` negotiates the emitted schema version (``0.2.0`` or
+    ``0.3.0``).
 
     ``origin_proposal``, when supplied by the caller, must be a mapping with
     ``classification`` and ``confidence`` keys; it becomes a claim attributed to
     the caller, never to Fabric.
     """
+
+    if schema_version not in SUPPORTED_EVIDENCE_SCHEMA_VERSIONS:
+        raise ValueError(
+            f"unsupported evidence schema_version {schema_version!r}; "
+            f"expected one of {sorted(SUPPORTED_EVIDENCE_SCHEMA_VERSIONS)}"
+        )
 
     record_id = record.get("record_id")
     if not isinstance(record_id, str) or not record_id:
@@ -216,13 +229,13 @@ def build_provenance_evidence(
         )
 
     evidence: dict[str, Any] = {
-        "schema_version": EVIDENCE_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "evidence_id": f"mncs-fabric://execution/{record_id}/rights-evidence",
         "kind": "fabric-execution",
         "producer": {
             "producer": PRODUCER_NAME,
             "recordKind": "RightsProvenanceEvidence",
-            "schemaVersion": EVIDENCE_SCHEMA_VERSION,
+            "schemaVersion": schema_version,
             "stableId": f"mncs-fabric://execution/{record_id}/rights-evidence",
         },
         "subject": subject,
@@ -260,6 +273,7 @@ def verify_provenance_evidence(evidence: dict[str, Any]) -> tuple[bool, str]:
 
 __all__ = [
     "EVIDENCE_SCHEMA_VERSION",
+    "SUPPORTED_EVIDENCE_SCHEMA_VERSIONS",
     "build_provenance_evidence",
     "compute_content_digest",
     "verify_provenance_evidence",

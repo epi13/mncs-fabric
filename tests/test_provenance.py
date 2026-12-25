@@ -120,6 +120,22 @@ class BuildProvenanceEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_provenance_evidence({"schema_version": "mncs-fabric.execution-record.v0.1"})
 
+    def test_schema_version_negotiation_0_3_0_and_rejection(self) -> None:
+        evidence = build_provenance_evidence(sample_record(), schema_version="0.3.0")
+        self.assertEqual(evidence["schema_version"], "0.3.0")
+        self.assertEqual(evidence["producer"]["schemaVersion"], "0.3.0")
+        ok, expected = verify_provenance_evidence(evidence)
+        self.assertTrue(ok)
+        self.assertEqual(evidence["content_digest"], expected)
+        with self.assertRaises(ValueError):
+            build_provenance_evidence(sample_record(), schema_version="9.9.0")
+
+    def test_jcs_rejects_non_finite_floats(self) -> None:
+        bad = sample_record()
+        bad["declared_argv"] = [float("nan")]
+        with self.assertRaises(ValueError):
+            build_provenance_evidence(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
