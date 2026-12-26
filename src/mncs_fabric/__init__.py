@@ -28,6 +28,21 @@ from .maintenance import PLAN_SCHEMA, RECEIPT_SCHEMA
 from .certify import CERTIFICATION_SCHEMA
 from .conformance import CONFORMANCE_SCHEMA
 from .package_artifact import PACKAGE_ARTIFACT_SCHEMA
+from .auth import Ed25519Keyring, Ed25519PublicKeyRecord, Ed25519Signer
+from .native_artifact import (
+    NATIVE_ARTIFACT_SCHEMA,
+    VerifiedNativeArtifact,
+    build_dependency_closure,
+    build_resource_envelope,
+    build_target_abi,
+    describe_native_artifact,
+    package_native_artifact,
+    sign_native_artifact,
+    stage_native_artifact,
+    validate_native_artifact,
+    verify_native_artifact,
+    verify_native_artifact_signature,
+)
 from .update_lifecycle import UPDATE_TRANSACTION_SCHEMA
 from .capability_broker import (
     CAPABILITY_AUDIT_SCHEMA,
@@ -87,6 +102,21 @@ __all__ = [
     "CERTIFICATION_SCHEMA",
     "CONFORMANCE_SCHEMA",
     "PACKAGE_ARTIFACT_SCHEMA",
+    "NATIVE_ARTIFACT_SCHEMA",
+    "Ed25519Keyring",
+    "Ed25519PublicKeyRecord",
+    "Ed25519Signer",
+    "VerifiedNativeArtifact",
+    "build_dependency_closure",
+    "build_resource_envelope",
+    "build_target_abi",
+    "describe_native_artifact",
+    "package_native_artifact",
+    "sign_native_artifact",
+    "stage_native_artifact",
+    "validate_native_artifact",
+    "verify_native_artifact",
+    "verify_native_artifact_signature",
     "UPDATE_TRANSACTION_SCHEMA",
     "CAPABILITY_AUDIT_SCHEMA", "CAPABILITY_BROKER_PROTOCOL", "CAPABILITY_LEASE_SCHEMA", "CAPABILITY_RECONCILE_SCHEMA",
     "CAPABILITY_REQUEST_SCHEMA", "CAPABILITY_RESULT_SCHEMA", "EXPERIMENT_REQUIREMENTS_SCHEMA",

@@ -58,8 +58,13 @@ def validate_job_plan(plan: Any) -> dict[str, Any]:
     if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x for x in argv):
         raise ValidationError("argv must be a non-empty array of non-empty strings")
     executable = argv[0]
-    if executable != "@python" and not executable.startswith("/") and not _WINDOWS_ABS_RE.match(executable):
-        raise ValidationError("argv[0] must be @python or an absolute executable path")
+    if executable.startswith("@native:"):
+        native_rel = executable[len("@native:"):]
+        normalized_native = _safe_relative_path(native_rel, "argv[0]")
+        if normalized_native != native_rel:
+            raise ValidationError("argv[0] @native: path must be normalized")
+    elif executable != "@python" and not executable.startswith("/") and not _WINDOWS_ABS_RE.match(executable):
+        raise ValidationError("argv[0] must be @python, @native:<bundle-path>, or an absolute executable path")
     _safe_relative_path(plan["working_directory"], "working_directory", allow_dot=True)
     timeout = plan["timeout_seconds"]
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not (0.05 <= timeout <= 86400):

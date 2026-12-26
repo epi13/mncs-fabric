@@ -12,13 +12,15 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Mapping
 
 from .artifacts import copy_manifest_files, file_identity, verify_manifest
+from .auth import Ed25519Keyring
 from .canonical import attach_identity, sha256_identity
 from .containment import BubblewrapProvider, ContainmentUnavailable, prepare_launch
 from .errors import FabricError, IntegrityError, ValidationError
-from .models import EXECUTION_SCHEMA, validate_job_plan
+from .models import EXECUTION_SCHEMA, safe_relative_path, validate_job_plan
+from .native_artifact import VerifiedNativeArtifact, verify_native_artifact
 from .node import capability_names, collect_node_capabilities, utc_now
 
 # Keep the child environment bounded, but retain the standard identity
@@ -108,10 +110,16 @@ def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
             pass
 
 
-def _resolve_argv(argv: list[str]) -> list[str]:
+def _resolve_argv(argv: list[str], *, workdir: Path | None = None) -> list[str]:
     resolved = list(argv)
     if resolved[0] == "@python":
         resolved[0] = str(Path(sys.executable).resolve())
+    elif resolved[0].startswith("@native:"):
+        if workdir is None:
+            raise ValidationError("@native: executable requires a staged bundle workdir")
+        relative = safe_relative_path(resolved[0][len("@native:"):], "argv[0]")
+        root = workdir.resolve(strict=True)
+        resolved[0] = str(root / relative)
     return resolved
 
 
@@ -171,6 +179,10 @@ def execute_local(
     containment_mode: str = "compatibility-uncontained",
     containment_provider: BubblewrapProvider | None = None,
     cancel_event: threading.Event | None = None,
+    native_artifact: Mapping[str, Any] | None = None,
+    artifact_keyring: Ed25519Keyring | None = None,
+    host_abi: Mapping[str, Any] | None = None,
+    strict_libc: bool = False,
 ) -> dict[str, Any]:
     """Execute one validated job plan as a bounded child process.
 
@@ -197,6 +209,67 @@ def execute_local(
     except (IntegrityError, ValidationError, OSError) as exc:
         return _failure_record(plan=plan, manifest_identity=manifest_value.get("manifest_identity") if isinstance(manifest_value, dict) else None, node=node, started_at=started_at, started_monotonic=started_monotonic, reason="INTEGRITY_FAILURE", detail=str(exc))
 
+    verified_native: VerifiedNativeArtifact | None = None
+    uses_native_plan = plan["argv"][0].startswith("@native:")
+    if uses_native_plan or native_artifact is not None:
+        if native_artifact is None or artifact_keyring is None:
+            return _failure_record(
+                plan=plan,
+                manifest_identity=manifest["manifest_identity"],
+                node=node,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+                reason="INTEGRITY_FAILURE",
+                detail="native execution requires a signed native artifact envelope and Ed25519 verification keyring",
+                containment_mode=containment_mode,
+            )
+        try:
+            if not uses_native_plan or containment_mode != "required":
+                raise IntegrityError("signed native execution requires @native: and required containment")
+            declared_entry = safe_relative_path(
+                native_artifact.get("entrypoint") if isinstance(native_artifact, Mapping) else None,
+                "native_artifact.entrypoint",
+            )
+            if uses_native_plan:
+                plan_entry = safe_relative_path(plan["argv"][0][len("@native:"):], "argv[0]")
+                if plan_entry != declared_entry:
+                    raise IntegrityError(
+                        f"job plan native entrypoint {plan_entry!r} does not match "
+                        f"signed artifact entrypoint {declared_entry!r}"
+                    )
+            resolved_bundle_root = Path(bundle_root).resolve(strict=True)
+            verified_native = verify_native_artifact(
+                resolved_bundle_root / declared_entry,
+                native_artifact,
+                artifact_keyring,
+                host_abi=host_abi,
+                require_signature=True,
+                check_abi=True,
+                strict_libc=strict_libc,
+                root=resolved_bundle_root,
+            )
+            manifest_entry = next(
+                (entry for entry in manifest["files"] if entry["path"] == verified_native.relative_entrypoint),
+                None,
+            )
+            if (
+                manifest_entry is None
+                or manifest_entry["size"] != verified_native.size_bytes
+                or manifest_entry["sha256"] != verified_native.digest
+            ):
+                raise IntegrityError("artifact manifest entry does not match verified native artifact")
+        except (FabricError, ValueError, OSError) as exc:
+            return _failure_record(
+                plan=plan,
+                manifest_identity=manifest["manifest_identity"],
+                node=node,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+                reason="INTEGRITY_FAILURE",
+                detail=str(exc),
+                containment_mode=containment_mode,
+            )
+
     missing_capabilities = sorted(set(plan["required_capabilities"]) - capability_names(node))
     if missing_capabilities:
         return _failure_record(plan=plan, manifest_identity=manifest["manifest_identity"], node=node, started_at=started_at, started_monotonic=started_monotonic, reason="CAPABILITY_UNAVAILABLE", detail=f"missing capabilities: {missing_capabilities}")
@@ -207,10 +280,13 @@ def execute_local(
     with tempfile.TemporaryDirectory(prefix="mncs-fabric-", dir=temporary_parent) as temporary:
         workdir = Path(temporary) / "bundle"
         copy_manifest_files(bundle_root, workdir, manifest)
+        if verified_native is not None:
+            staged_native = workdir / verified_native.relative_entrypoint
+            os.chmod(staged_native, 0o755)
         cwd = workdir if plan["working_directory"] == "." else workdir / plan["working_directory"]
         if not cwd.is_dir():
             return _failure_record(plan=plan, manifest_identity=manifest["manifest_identity"], node=node, started_at=started_at, started_monotonic=started_monotonic, reason="WORKING_DIRECTORY_MISSING", detail=plan["working_directory"])
-        argv = _resolve_argv(plan["argv"])
+        argv = _resolve_argv(plan["argv"], workdir=workdir)
         executable = Path(argv[0])
         try:
             executable_size, executable_identity = file_identity(executable)
@@ -226,6 +302,10 @@ def execute_local(
                 network_policy=plan["network_policy"],
                 mode=containment_mode,
                 provider=containment_provider,
+                native_artifact=verified_native.envelope if verified_native is not None else None,
+                artifact_keyring=artifact_keyring if verified_native is not None else None,
+                host_abi=host_abi,
+                strict_libc=strict_libc,
             )
         except (ContainmentUnavailable, ValueError) as exc:
             return _failure_record(
@@ -254,12 +334,23 @@ def execute_local(
         except OSError as exc:
             return _failure_record(plan=plan, manifest_identity=manifest["manifest_identity"], node=node, started_at=started_at, started_monotonic=started_monotonic, reason="LAUNCH_ERROR", detail=str(exc))
         assert proc.stdout is not None and proc.stderr is not None
-        stdout_collector = _StreamCollector(proc.stdout, plan["output_limit_bytes"])
-        stderr_collector = _StreamCollector(proc.stderr, plan["output_limit_bytes"])
+        effective_output_limit = int(plan["output_limit_bytes"])
+        effective_timeout = float(plan["timeout_seconds"])
+        if verified_native is not None:
+            effective_output_limit = min(
+                effective_output_limit,
+                int(verified_native.resource_envelope["max_output_bytes"]),
+            )
+            effective_timeout = min(
+                effective_timeout,
+                float(verified_native.resource_envelope["timeout_seconds"]),
+            )
+        stdout_collector = _StreamCollector(proc.stdout, effective_output_limit)
+        stderr_collector = _StreamCollector(proc.stderr, effective_output_limit)
         stdout_collector.start()
         stderr_collector.start()
         reason = "COMPLETED"
-        deadline = time.monotonic() + float(plan["timeout_seconds"])
+        deadline = time.monotonic() + effective_timeout
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
                 reason = "CANCELLED"
@@ -348,6 +439,17 @@ def execute_local(
                 "containment_mode": containment_mode,
                 "containment_provider": launch.provider,
                 "filesystem_enforcement": launch.filesystem_enforcement,
+                **(
+                    {
+                        "executable_kind": "native",
+                        "native_artifact_identity": verified_native.artifact_identity,
+                        "native_artifact_signer_key_id": verified_native.signer_key_id,
+                        "native_artifact_abi_identity": verified_native.abi_identity,
+                        "rlimits_applied": launch.rlimits_applied,
+                    }
+                    if verified_native is not None
+                    else {}
+                ),
             },
             "limitations": [
                 *launch.limitations,

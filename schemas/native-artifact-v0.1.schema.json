@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mncs.local/schemas/native-artifact-v0.1.schema.json",
+  "title": "mncs-fabric.native-artifact.v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_name",
+    "artifact_format",
+    "entrypoint",
+    "digest",
+    "size_bytes",
+    "target_abi",
+    "dependency_closure",
+    "resource_envelope",
+    "source_identity",
+    "created_at",
+    "claim_boundary",
+    "artifact_identity",
+    "signature"
+  ],
+  "properties": {
+    "schema_version": { "const": "mncs-fabric.native-artifact.v0.1" },
+    "artifact_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "artifact_format": { "enum": ["elf-executable", "macho-executable", "pe-executable"] },
+    "entrypoint": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "size_bytes": { "type": "integer", "minimum": 1, "maximum": 8388608 },
+    "target_abi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "arch", "libc", "linking", "abi_identity"],
+      "properties": {
+        "os": { "enum": ["linux", "windows", "macos"] },
+        "arch": { "enum": ["x86_64", "aarch64", "riscv64", "x86", "arm32"] },
+        "libc": { "enum": ["gnu", "musl", "wasi-c", "win-crt", "none"] },
+        "linking": { "enum": ["static", "dynamic"] },
+        "abi_identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "dependency_closure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime_dependencies", "requires_mncs_vm", "compiler_backend", "closure_identity"],
+      "properties": {
+        "runtime_dependencies": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "requires_mncs_vm": { "type": "boolean" },
+        "compiler_backend": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+        "closure_identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "resource_envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_memory_bytes",
+        "max_cpu_seconds",
+        "max_open_files",
+        "max_output_bytes",
+        "timeout_seconds"
+      ],
+      "properties": {
+        "max_memory_bytes": { "type": "integer", "minimum": 1048576, "maximum": 68719476736 },
+        "max_cpu_seconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "max_open_files": { "type": "integer", "minimum": 16, "maximum": 4096 },
+        "max_output_bytes": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+        "timeout_seconds": { "type": "number", "minimum": 0.05, "maximum": 86400 }
+      }
+    },
+    "source_identity": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
+    "created_at": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "claim_boundary": { "type": "string", "minLength": 1 },
+    "artifact_identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "signature": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["algorithm", "key_id", "signed_identity", "signature"],
+          "properties": {
+            "algorithm": { "const": "ed25519" },
+            "key_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "signed_identity": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "signature": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        }
+      ]
+    }
+  }
+}
