@@ -80,6 +80,11 @@ class _StreamCollector(threading.Thread):
 
 def _minimal_environment(overrides: dict[str, str]) -> dict[str, str]:
     environment = {key: os.environ[key] for key in _INHERITED_ENV if key in os.environ}
+    if os.name == "nt":
+        from .windows_msvc import compiler_environment
+
+        environment.update(compiler_environment())
+        overrides = {key.upper(): value for key, value in overrides.items()}
     environment.update(overrides)
     return environment
 

@@ -436,3 +436,17 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 ## License
 
 Apache License 2.0.
+
+### Windows native builds
+
+On Windows, Fabric looks for Visual Studio or standalone Build Tools with the
+native C++ toolset through the installed vswhere.exe. Install the C++ workload
+and a Windows SDK for Rust MSVC and C/C++ builds. On first job launch the
+executor runs the selected installation's VsDevCmd.bat locally and caches the
+compiler environment for that process. Restart workers after changing tools.
+
+Jobs receive the tool and SDK paths, headers, libraries and version variables.
+Explicit job environment values take precedence, including mixed-case Windows
+names. No system-wide PATH changes are required. Without a matching installation
+the ordinary job environment remains available. Setup errors produce a warning.
+Required capabilities and build failures still follow normal Fabric rules.

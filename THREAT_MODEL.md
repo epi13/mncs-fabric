@@ -412,9 +412,13 @@ iteration:
 - runtime-capability evidence can be substituted, become stale, or describe a
   different Torch/Accelerate environment unless its profile and environment
   identities are checked; and
-- the Windows bounded child environment must preserve only the platform
-  identity variables needed by the provider runtime; broad environment
-  inheritance would weaken the execution boundary.
+- Windows jobs inherit bounded platform identity and toolchain variables.
+  Fabric trusts the operator's system directories, Visual Studio installer
+  and installed developer scripts. It runs a fixed local setup command with
+  AutoRun disabled in the installation directory before applying job overrides.
+  No job or bundle input enters that command. Only compiler, SDK and search
+  paths and versions listed in windows_msvc.py cross this boundary. Job argv
+  still executes directly. Discovery does not certify a worker capability.
 
 For the proposed lifecycle specifically, additional modeled threats include:
 
