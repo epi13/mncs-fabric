@@ -1,0 +1,39 @@
+mncs 0.19;
+
+module mncs.fabric.tests.socket;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.socket.v1 as sock;
+
+test frames_require_verified_endpoints_and_bounded_lengths() -> (result: TestResult) {
+    let ok: bool = sock.admit_frame(2, 1, 0, 4194304, 120000) == 0
+        && sock.admit_frame(1, 1, 1, 2097152, 1) == 0
+        && sock.admit_frame(1, 1, 1, 2097153, 1) == 5
+        && sock.admit_frame(2, 1, 0, 4194305, 1) == 5
+        && sock.admit_frame(1, 1, 0, 1, 1) == 4
+        && sock.admit_frame(2, 0, 0, 1, 1) == 3
+        && sock.admit_frame(1, 0, 1, 1, 1) == 3
+        && sock.admit_frame(2, 1, 0, 0, 1) == 5
+        && sock.admit_frame(2, 1, 0, 1, 0) == 5
+        && sock.admit_frame(2, 1, 0, 1, 120001) == 5
+        && sock.admit_frame(3, 1, 1, 1, 1) == 1;
+    return from_assertion(equals_bool(true, ok, 80103));
+}
+
+test socket_commands_refuse_invalid_order_bounds_and_deadlines() -> (result: TestResult) {
+    let ok: bool = sock.socket_step(1, 1, 0, 0, 500) == 1
+        && sock.socket_step(2, 2, 0, 0, 500) == 2
+        && sock.socket_step(2, 3, 0, 0, 500) == 3
+        && sock.socket_step(2, 3, 1, 1024, 400) == 5
+        && sock.socket_step(2, 3, 2, 1024, 300) == 7
+        && sock.socket_step(1, 4, 0, 100, 500) == 4
+        && sock.socket_step(1, 4, 1, 100, 300) == 6
+        && sock.socket_step(1, 4, 2, 100, 200) == 7
+        && sock.socket_step(1, 4, 0, 2097153, 10) == 0
+        && sock.socket_step(2, 3, 1, 0, 50) == 0
+        && sock.socket_step(2, 3, 1, 100, 0) == 0
+        && sock.socket_step(1, 2, 1, 0, 50) == 0
+        && sock.socket_step(3, 1, 0, 0, 10) == 0
+        && sock.socket_step(1, 5, 0, 0, 50) == 0;
+    return from_assertion(equals_bool(true, ok, 80104));
+}

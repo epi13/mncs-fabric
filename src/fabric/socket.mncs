@@ -1,0 +1,21 @@
+mncs 0.19;
+
+module mncs.fabric.socket.v1;
+
+use mncs.platform.net_transport.v1 as net;
+
+// A trusted runtime supplies observations, never fields from a wire envelope.
+// Channel 1 = pinned mutual TLS, 2 = same-UID Unix stream. The TLS provider
+// checks the full chain and pin. The trust flag is not a certificate digest.
+fn admit_frame(channel: u64, peer_verified: u64, chain_verified: u64,
+               size: u64, budget_ms: u64) -> (result: u64) {
+    let limit: u64 = select(channel == 1, 2097152, 4194304);
+    return net.stream_frame_status(channel, peer_verified, chain_verified, size, budget_ms, limit, 120000);
+}
+
+// Trusted host grants the endpoint; only authenticated streams enter the
+// framing phases. No registry lookup or address comes from the frame.
+fn socket_step(channel: u64, intent: u64, phase: u64, size: u64, budget_ms: u64) -> (result: u64) {
+    let limit: u64 = select(channel == 1, 2097152, 4194304);
+    return net.next_socket_effect(channel, intent, phase, size, budget_ms, limit, 120000);
+}

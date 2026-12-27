@@ -450,3 +450,20 @@ attestation, root-resistant evidence, MNCS/MNCDS conformance, or certification.
 ## Reporting
 
 Report security vulnerabilities according to [SECURITY.md](SECURITY.md). Do not publish secrets, private node addresses, authentication keys, or unredacted exploit details in a public issue.
+
+## Gen-10 embedded socket boundary
+
+The trusted host grants one socket endpoint or connected descriptor. The
+compiled MNCS handler receives bounded pages. Keep operator and consumer
+activation units separate and do not expose operator operations on TCP.
+A matching local UID does not distinguish applications owned by that UID.
+The TCP provider requires mutual TLS, the configured CA and an exact peer
+certificate pin. Obtain pins from current enrollment state. Close sessions
+on revocation and reject duplicate identities before accepting work.
+
+The transport checks lengths, phases, deadlines and channel identity. It
+cannot establish canonical message identity, replay safety, durable completion
+or application authorization. The host supervisor must enforce concurrency,
+CPU and memory limits. Never retry a job solely because a frame timed out.
+The qualification handler has no production authority. See
+[the socket test boundary](docs/native-sockets.md).

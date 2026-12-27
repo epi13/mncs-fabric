@@ -1,0 +1,59 @@
+{
+  "qualification": "Gen-10 Linux socket transport",
+  "date": "2026-12-27",
+  "platform_revision": "06f8f942daeedab33c81782cc86675c6f3113d23",
+  "compiler_revision": "fc49005054980e52ae3d4f1c5d7b14eaac91555d",
+  "resident_controller_revision": "ddbf3269d4184fbe97dc90eee802a38fd0261491",
+  "build": {
+    "artifact_id": "sha256:7af5f85f5ecd7ddc97a2896b997a3a92217e4b4bdde39aac161f16f7fae24a6f",
+    "sha256": "069df3cda0cf0c3573c38e12bb82947159e7715a6ac1091e536949d8edd903df",
+    "compiler_sha256": "2d5cafde157349630f77c4b1b6e13f4ffc6b091ce4c897bb43668b6bb4e37c6c",
+    "closure": [
+      [
+        "00_net_transport.mncs",
+        "64d7e6264e3ffb43f1ca32ebe1811203d1778cbf0d0162a41767b3206db92100"
+      ],
+      [
+        "01_socket.mncs",
+        "754100e6b9ef27026c1769629e8d6af9bcc3ef7a372ac1ec95fea90c370208e3"
+      ]
+    ],
+    "target": "mncs:0.2:function:mncs.fabric.socket.v1::socket_step",
+    "executable_sha256": "293e0de1abdd958f3a21688ae88cfbb298952d66bd806733537cbecfb0d79f32"
+  },
+  "tests": [
+    "PASS UDS bounds, truncation, timeout, mTLS exchange, both pin failures, foreign CA",
+    "PASS compiled MNCS request handler on Unix and mutual TLS",
+    "PASS paged transfer, byte fragmentation and two-frame state continuity",
+    "PASS full channel limits and plaintext TCP refusal"
+  ],
+  "live_path": "Compiled Unix client to resident Python controller. Targeted offline Python frame-length probes. Job and worker identities matched the receipts.",
+  "direct_tls": "Two registered worker descriptions validated using the native TLS client.",
+  "boundary": "Native responder tested separately on loopback and Unix sockets. No native daemon cutover or independent attestation.",
+  "jobs": [
+    {
+      "job_identity": "sha256:1378288973a3e56990f5556d7876f8dd9d67637066dfbc6ecd0b66fb6dd79502",
+      "outcome": "PASS"
+    },
+    {
+      "job_identity": "sha256:a581194eeec3f10fb37293c7c164a6fed75c1278c9d2acfa1674370af3400e08",
+      "outcome": "PASS"
+    },
+    {
+      "job_identity": "sha256:9c2ff93cc9cf423ec8c719c7d4ad8a7dc4a995ae423cc38664adf4a016f2c5da",
+      "outcome": "PASS"
+    },
+    {
+      "job_identity": "sha256:36b1e3f1d0b05ac5b0de6e3ddac7be3abf287a016f451e22acc76e7c7e06b39a",
+      "outcome": "PASS"
+    },
+    {
+      "job_identity": "sha256:971e498a442cc639bbc48232b5ca075120db571a0b4b163b0c4ff558458e9cf2",
+      "outcome": "PASS"
+    },
+    {
+      "job_identity": "sha256:09d30f55c64c7c52d07e2976501bc7a7ee164719a330ab815d940b587553eacb",
+      "outcome": "PASS"
+    }
+  ]
+}
