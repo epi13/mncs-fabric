@@ -832,6 +832,16 @@ def main(argv: list[str] | None = None) -> int:
                 admin.close()
                 write_json(None, result)
                 return _status_code(result.get("outcome", "PASS"))
+            if args.admin_socket and args.fleet_command in {"list", "status"}:
+                if args.socket:
+                    raise SystemExit("select either --socket or --admin-socket")
+                admin = FabricAdminClient.connect(args.admin_socket)
+                if args.fleet_command == "list":
+                    result = {"outcome": "PASS", "workers": admin.fleet()}
+                else:
+                    result = admin.fleet_status(args.worker_id)
+                write_json(None, result)
+                return _status_code(result.get("outcome", "PASS"))
             if args.admin_socket and args.fleet_command in {"inspect", "plan", "reconcile", "certify", "rollout"}:
                 admin = FabricAdminClient.connect(args.admin_socket)
                 filters = {
