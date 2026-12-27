@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as folder:
     worker = "fixture-worker"
     cfg = dict(
         controller=controller,
-        workers=[dict(name=worker, pin=pin("client")[7:], member="fixture-member")],
+        workers=[],
         address="127.0.0.1",
         port=port,
         ca=str(cert["ca"]),
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as folder:
             if proc.poll() is not None:
                 raise RuntimeError("native start failed")
             try:
-                if a.fleet():
+                if isinstance(a.fleet(), list):
                     return
             except OSError:
                 pass
@@ -135,12 +135,121 @@ with tempfile.TemporaryDirectory() as folder:
         denied(
             lambda: c._service_transport.request("worker.revoke", {"worker_id": worker})
         )
+        from mncs_fabric.lifecycle import LifecycleStore
+        from mncs_fabric.resources import PlacementRequest
+
+        pub = subprocess.check_output(
+            ["openssl", "pkey", "-in", cert["client_key"], "-pubout"], text=True
+        )
+        denied(lambda: c._service_transport.request("enrollment.create", {}))
+        grant = a.create_enrollment_authorization(expected_worker_identity=worker)
+        assert "token" not in a.enrollment_authorizations()[0]
+        join = LifecycleStore.build_request(
+            worker_identity=worker,
+            public_key_pem=pub,
+            hostname_hint="host",
+            operating_system="Linux",
+            architecture="x86_64",
+            authorization_id=grant["authorization_id"],
+        )
+        denied(lambda: a.submit_enrollment(join, "a" * 64))
+        assert a.submit_enrollment(join, grant["token"])["status"] == "PENDING"
+        denied(lambda: a.submit_enrollment(join, grant["token"]))
+        assert a.enrollment_pending()[0]["request_id"] == join["request_id"]
+        approval = a.approve_enrollment(join["request_id"])
+        assert approval["decision"] == "APPROVED"
+        assert a.enrollment_request(join["request_id"])["status"] == "APPROVED"
+        print("verified online enrollment", flush=True)
         client = dial()
+        task = c.enqueue_scheduled_work(
+            idempotency_key="campaign", required_capabilities=["python"]
+        )
+        assert c.scheduled_work()["queued"][0]["work_id"] == task["work_id"]
+        c.pause_schedule()
+        assert not c.tick_schedule()["dispatched"]
+        c.resume_schedule()
+        policy = dict(
+            schema_version="mncs-fabric.availability-policy.v0.1",
+            timezone="America/Anchorage",
+            paused=False,
+            workers={
+                worker: dict(windows=[dict(days=["mon"], start="23:00", end="02:00")])
+            },
+        )
+        assert (
+            c.tick_schedule(policy=policy, now="2026-12-29T08:30:00Z")["dispatched"][0][
+                "worker_id"
+            ]
+            == worker
+        )
+        assert not c.scheduled_work()["queued"]
+        print("verified scheduled work", flush=True)
+        from mncs_fabric.rollout import validate_rollout
+        from mncs_fabric.providers import plan_action_from_change
+
+        verify = plan_action_from_change(
+            dict(
+                kind="tool",
+                name="python",
+                update_class="B",
+                desired="present",
+                actual="present",
+                authorization="none",
+                detail="fixture verify",
+            )
+        )
+        stop()
+        cfg["workers"] = [
+            dict(
+                name=worker,
+                member=approval["decision_id"],
+                rollout=dict(actions=[verify], update_class="B"),
+            )
+        ]
+        (d / "config").write_text(json.dumps(cfg))
+        start()
+        client = dial()
+        denied(lambda: a.rollout_fleet(apply=True, update_class="A"))
+
+        assert validate_rollout(a.rollout_fleet(update_class="B"))["state"] == "PLANNED"
+        assert a.rollout_fleet(apply=True, update_class="B")["state"] == "IN_PROGRESS"
+        for _ in range(120):
+            rollout = validate_rollout(a._request("fleet.rollout", {"resume": True}))
+            if rollout["state"] != "IN_PROGRESS":
+                break
+            time.sleep(0.25)
+        print("rollout", rollout["state"], rollout["results"], flush=True)
+        assert rollout["state"] == "COMPLETED"
+        denied(lambda: c.execute(plan, manifest, replicas=2))
+        # Do not reopen a consumed authorization, including after a restart.
+        denied(lambda: a.approve_enrollment(join["request_id"]))
+        assert not a.enrollment_pending()
+        assert a.enrollment_authorizations()[0]["status"] == "CONSUMED"
+        denied(lambda: c._service_transport.request("fleet.rollout", {"apply": True}))
+        denied(
+            lambda: c.execute(
+                plan,
+                manifest,
+                placement=PlacementRequest(
+                    execution_device="cpu", minimum_host_memory_bytes=2**60
+                ),
+            )
+        )
+        assert not c.executions()
+
         assert not a.drain_worker(worker)["available"]
         assert a.resume_worker(worker)["available"]
         print("verified reverse TLS and replay", flush=True)
         (result,) = c.execute(
-            plan, manifest, worker_id=worker, execution_bundle_archive=archive
+            plan,
+            manifest,
+            worker_id=worker,
+            execution_bundle_archive=archive,
+            placement=PlacementRequest(
+                execution_device="cpu",
+                required_capabilities=("python",),
+                resource_max_age_seconds=600,
+            ),
         )
         assert result["record"]["outcome"] == "PASS", result.get("reason")
         assert result["worker_identity"] == worker
@@ -207,6 +316,11 @@ with tempfile.TemporaryDirectory() as folder:
         time.sleep(3)
         assert len(attempts) == 1
         print("verified interrupted dispatch never retried", flush=True)
+        a.revoke_worker(worker, reason="fixture revocation")
+        stop()
+        start()
+        assert a.fleet()[0]["membership_status"] == "REVOKED"
+        assert not a.fleet()[0]["available"]
     finally:
         if proc.poll() is None:
             stop()
