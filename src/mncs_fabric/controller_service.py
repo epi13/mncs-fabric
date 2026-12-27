@@ -830,7 +830,10 @@ class ControllerService:
         }
         by_identity = {str(item.get("worker_id")): dict(item) for item in workers}
         for worker_id, membership in memberships.items():
-            current = by_identity.get(worker_id, {"worker_id": worker_id})
+            current = by_identity.get(worker_id, {
+                "worker_id": worker_id, "availability": "UNKNOWN", "available": False,
+                "observation_source": "controller-owned-membership",
+            })
             current.update({
                 "membership_id": membership.get("membership_id"),
                 "membership_status": membership.get("membership_status"),

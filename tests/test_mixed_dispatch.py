@@ -49,3 +49,12 @@ class MixedDispatchTests(TestCase):
             self.row.update(availability="UNKNOWN")
             self.service._execute_dispatch_arguments(dict(self.args, worker_id=worker))
         self.service._worker_client.execute.assert_not_called()
+
+    def test_membership_before_backend_startup_is_unknown(self):
+        self.service.lifecycle = Mock()
+        self.service.lifecycle.memberships.return_value = [
+            {"worker_id": "target", "membership_status": "ENROLLED"}
+        ]
+        row, = self.service._apply_membership_precedence([])
+        self.assertEqual(row["availability"], "UNKNOWN")
+        self.assertFalse(row["available"])
