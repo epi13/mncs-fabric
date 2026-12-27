@@ -226,7 +226,7 @@ def _certify_ollama(inventory: Mapping[str, Any], *, required: bool) -> dict[str
         return _layer("ollama", "FAIL" if required else "SKIP", "ollama runtime not present", applicable=required)
     if runtime.get("reachable"):
         return _layer("ollama", "PASS", f"endpoint {runtime.get('endpoint')} manager={runtime.get('service_type')}")
-    return _layer("ollama", "FAIL", f"ollama present via {runtime.get('service_type')} but endpoint is not reachable")
+    return _layer("ollama", "FAIL", f"ollama present via {runtime.get('service_type')} but endpoint is not reachable", applicable=required)
 
 
 def _certify_models(inventory: Mapping[str, Any], *, required: bool) -> dict[str, Any]:
@@ -234,7 +234,7 @@ def _certify_models(inventory: Mapping[str, Any], *, required: bool) -> dict[str
     if not runtime or not runtime.get("present"):
         return _layer("model_discovery", "FAIL" if required else "SKIP", "no runtime from which to discover models", applicable=required)
     if not runtime.get("reachable"):
-        return _layer("model_discovery", "FAIL", "runtime endpoint is not reachable")
+        return _layer("model_discovery", "FAIL", "runtime endpoint is not reachable", applicable=required)
     models = runtime.get("models") or []
     names = [item.get("name") for item in models if isinstance(item, Mapping)]
     return _layer("model_discovery", "PASS", f"{len(names)} models: " + ", ".join(str(name) for name in names[:8]))

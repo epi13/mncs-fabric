@@ -8,6 +8,28 @@ from tests.test_inventory import sample_inventory
 
 
 class CertificationTests(unittest.TestCase):
+    def test_ollama_installation_does_not_assign_inference(self) -> None:
+        from mncs_fabric.fleet_ops import default_desired_state
+        from mncs_fabric.canonical import attach_identity
+
+        inventory = sample_inventory()
+        for profiles in (None, ["mncs-build-worker"]):
+            desired = default_desired_state("worker-a", inventory, profiles=profiles)
+            self.assertNotIn("mncs-inference-worker", desired["profiles"])
+            self.assertFalse(any(r["name"] == "ollama" for r in desired["requirements"]))
+        inventory.pop("inventory_identity")
+        inventory["runtimes"][0].update(reachable=False, models=[])
+        inventory = attach_identity(inventory, "inventory_identity")
+        report = validate_certification(certify_inventory(inventory))
+        self.assertEqual(report["disposition"], "CERTIFIED")
+        self.assertEqual({layer["name"] for layer in report["layers"] if not layer["applicable"]}
+                         & {"ollama", "model_discovery"}, {"ollama", "model_discovery"})
+        for profile in ("mncs-inference-worker", "mncs-mnel-worker"):
+            report = certify_inventory(inventory, profiles=[profile],
+                                       inference_probe={"status": "UNKNOWN"})
+            self.assertEqual(report["failing_layer"], "ollama")
+            self.assertEqual(report["disposition"], "FAILED")
+
     def test_build_node_does_not_require_models(self) -> None:
         inventory = sample_inventory(models=[], harness="0.1.0")
         # Pretend ollama is absent so this is a build-only node.

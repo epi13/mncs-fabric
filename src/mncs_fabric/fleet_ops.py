@@ -46,13 +46,7 @@ RequestFn = Callable[[str, dict[str, Any]], dict[str, Any]]
 def default_desired_state(worker_id: str, inventory: Mapping[str, Any], *, profiles: Iterable[str] | None = None) -> dict[str, Any]:
     platform_name = str(inventory.get("identity", {}).get("platform") or "linux")
     chosen = list(profiles) if profiles else list(default_profiles_for_platform(platform_name))
-    runtime = None
-    for item in inventory.get("runtimes", []):
-        if item.get("name") == "ollama" and item.get("present"):
-            runtime = item
-            break
-    if runtime is not None and "mncs-inference-worker" not in chosen:
-        chosen.append("mncs-inference-worker")
+    # Discovery is inventory evidence. Only an operator selects inference.
     return resolve_desired_state(
         worker_id=worker_id,
         profiles=chosen,
@@ -612,6 +606,10 @@ class FleetManager:
             elif result["next_state"] == "FAILED":
                 self.store.set_state(worker_id, state="DEGRADED", reason=result["reason"])
             elif result["next_state"] in {"RECONNECTING", "VERSION_VERIFYING", "CERTIFYING"}:
+                # Re-enter verification through the allowed maintenance path
+                # when the previous certification left this worker degraded.
+                if self.store.ensure(worker_id)["state"] == "DEGRADED":
+                    self.store.set_state(worker_id, state="MAINTENANCE", reason=result["reason"])
                 self.store.set_state(worker_id, state="VERIFYING", reason=result["reason"])
         return {
             "observation": result,

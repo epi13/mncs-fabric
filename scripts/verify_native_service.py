@@ -220,6 +220,45 @@ with tempfile.TemporaryDirectory() as folder:
             time.sleep(0.25)
         print("rollout", rollout["state"], rollout["results"], flush=True)
         assert rollout["state"] == "COMPLETED"
+
+        # Simulate older agents with additional tool health layers. A failed
+        # optional runtime must not hide failures on unrelated tools.
+        from unittest.mock import patch
+        from mncs_fabric.certify import certify_inventory
+
+        def legacy_certification(*args, **kwargs):
+            report = certify_inventory(*args, **kwargs)
+            report.pop("certification_identity")
+            for layer in report["layers"]:
+                if layer["name"] in {"ollama", "model_discovery"}:
+                    layer.update(status="FAIL", applicable=True, detail="offline")
+            report["layers"].append(
+                dict(
+                    name="extra_tool",
+                    status=tool_status,
+                    applicable=True,
+                    detail="fixture",
+                )
+            )
+            report.update(disposition="FAILED", failing_layer="ollama")
+            return attach_identity(report, "certification_identity")
+
+        with patch("mncs_fabric.worker.certify_inventory", legacy_certification):
+            for tool_status, expected in [("PASS", "COMPLETED"), ("FAIL", "STOPPED")]:
+                legacy = a.rollout_fleet(apply=True, update_class="B")
+                for _ in range(120):
+                    if legacy["state"] != "IN_PROGRESS":
+                        break
+                    time.sleep(0.25)
+                    legacy = validate_rollout(
+                        a._request("fleet.rollout", {"resume": True})
+                    )
+                assert legacy["state"] == expected, legacy
+                if tool_status == "PASS":
+                    assert (
+                        legacy["results"][0]["diagnostic"] == "OPTIONAL_OLLAMA_OFFLINE"
+                    )
+        print("verified optional runtime and unrelated failure isolation", flush=True)
         denied(lambda: c.execute(plan, manifest, replicas=2))
         # Do not reopen a consumed authorization, including after a restart.
         denied(lambda: a.approve_enrollment(join["request_id"]))
