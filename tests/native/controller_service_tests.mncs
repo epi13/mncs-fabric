@@ -61,3 +61,27 @@ test stateful_controller_placement_receipt_and_recovery() -> (result: TestResult
 
     return from_assertion(equals_bool(true, ok, 80101));
 }
+
+test refreshed_worker_is_eligible_after_fleet_lease_expiry() -> (result: TestResult) {
+    let seeds: [byte; 6] = [1, 2, 3, 4, 5, 6];
+    iterate i up_to 6 carrying enrolled: fc.ControllerState = fc.controller_init() {
+        let worker: fw.WorkerRecord = fw.make_worker([seeds[i]], 2, 1000, 4096, 16384, 1, false);
+        next enrolled = fc.controller_register_worker(enrolled, worker);
+    }
+    let recovered: fc.ControllerRecoverySummary = fc.controller_recover(enrolled, 1500);
+    let job: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 2057, preferred_caps: 0, execution_mode: 0,
+        min_mem_mib: 512, min_storage_mib: 64, replicas: 1, priority: 0,
+        idempotent_safe: true, authority_valid: true, authority_revoked: false, authority_expired: false
+    };
+    let digest: [byte; 64] = [65; 64];
+    let before: fc.ControllerPlaceResult = fc.controller_submit_and_place(recovered.state, job, digest, 1501, 600);
+    let original: fw.WorkerRecord = enrolled.workers[4];
+    let fresh: fc.ControllerState = fc.controller_refresh_worker(recovered.state, 4, 1502, 4096, 0, original.cap_bits);
+    let after: fc.ControllerPlaceResult = fc.controller_submit_and_place(fresh, job, digest, 1503, 600);
+    let expired: fc.ControllerPlaceResult = fc.controller_submit_and_place(fresh, job, digest, 1803, 600);
+    let ok: bool = recovered.expired_workers == 6 && !before.admitted
+        && fresh.worker_count == 6 && fresh.workers[4].membership_id_hex == original.membership_id_hex
+        && after.admitted && after.selected_worker_idx == 4 && !expired.admitted;
+    return from_assertion(equals_bool(true, ok, 80102));
+}

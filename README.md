@@ -452,3 +452,11 @@ Explicit job environment values take precedence, including mixed-case Windows
 names. No system-wide PATH changes are required. Without a matching installation
 the ordinary job environment remains available. Setup errors produce a warning.
 Required capabilities and build failures still follow normal Fabric rules.
+
+### Reinstall the maintained Python controller CLI
+
+From the maintenance/admin-fleet-reads branch, run
+`python3 -m pip install --no-deps --force-reinstall .` inside the controller virtual environment.
+Use `mncs-fabric fleet list --admin-socket "$HOME/.local/state/mncs-fabric/controller-admin.sock"`
+or `fleet status WORKER_ID` with the same option for controller observations.
+Without either socket, list and status read the offline lifecycle ledger.
