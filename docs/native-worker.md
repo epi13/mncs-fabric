@@ -1,0 +1,37 @@
+# Native worker service
+
+The worker is a compiled MNCS decision function linked to a Go standard-library host. The MNCS source in `src/fabric/agent.mncs` selects frame, transfer, command, replay, management, admission, session and completion transitions. The host owns TLS, JSON protocol translation, manifest checks, OS inventory, files, process execution and receipt assembly. This is a mixed implementation. The worker service uses no Python Fabric package.
+
+## Build
+
+Use sibling checkouts of mncs-compiler and mncs-vm with the verified Gen-10 stage3 compiler and release VM, Python 3 for build tooling, and Go 1.22 or later. Run `bash deploy/native/build-worker.sh` from the Fabric checkout. Override the compiler checkout with MNCS_COMPILER_ROOT and the VM executable with MNCS_VM. The script generates code in a temporary module, runs host tests and emits four static binaries under dist/worker. Rename the Windows artifact with an .exe extension. Compare SHA-256 after transfer. Keep the active executable outside the writable job directory.
+
+## Migration of an enrolled endpoint
+
+Retain the current enrollment, private keys, old ledger and rollback service definition. Wait for active jobs to finish. Use one private JSON config per endpoint, with absolute paths on the worker. For example, a reverse connection uses the following settings.
+
+```json
+{
+  "Worker": "enrolled-worker-id",
+  "Controller": "enrolled-controller-id",
+  "Address": "controller.example.org:7444",
+  "Direct": false,
+  "CA": "/var/lib/fabric/tls/ca.pem",
+  "Cert": "/var/lib/fabric/tls/worker.pem",
+  "Key": "/var/lib/fabric/tls/worker.key",
+  "Pin": "sha256:<64 lowercase hex digits of the trusted controller leaf DER digest>",
+  "State": "/var/lib/fabric/state/native",
+  "Python": "/usr/bin/python3",
+  "Containment": "required"
+}
+```
+
+Direct listeners use Direct true, a local bind address, the enrolled server certificate and the controller client certificate pin. Get the pin from the operator's trusted grant. Never copy keys between machines. Give the service user a private writable State directory, including under systemd ProtectHome. Preserve existing filesystem restrictions and service identity.
+
+Run the executable with the config path as its only argument. On systemd use a persistent unit drop-in clearing ExecStart before setting the new command. For OpenRC replace the start wrapper and retain command_user. On FreeBSD keep the rc daemon supervisor, user and restart limits. On Windows change both scheduled actions, set their working directories, and point the health trigger at the direct task with duplicate instances ignored. Back up the original task definitions first. Confirm the new service version, the node executable digest and a targeted receipt before proceeding. To roll back, drain work, stop the native service and restore the saved definition. Never resubmit indeterminate work as a new request without reconciliation.
+
+## Supported scope
+
+This release implements existing-enrollment direct and rendezvous services, bounded content-addressed ZIP transfer, CPU placement, empty-profile readiness checks, management status and basic state changes. It executes offline plans using @python and a manifest-bound script in the bundle root, with empty environment overrides and result paths, and up to 128 KiB of retained output. The configured interpreter is probed for version and used for Python jobs. Ollama is optional. No shell or arbitrary command endpoint is provided.
+
+It does not implement fresh enrollment, GPU placement, external runtime observations, explicit challenges, custom certification profiles, maintenance actions, arbitrary executable plans or result-file collection. Unsupported commands can close the session and produce an indeterminate controller result. Treat the native record as a new format. The experimental receipt is separately hashed. The legacy Python ledger is retained and is not imported. Use the controller's existing request history when migrating. Storage for reservations, results and bundles requires operator monitoring.

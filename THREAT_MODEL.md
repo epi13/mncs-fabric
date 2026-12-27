@@ -505,3 +505,9 @@ A rollout snapshots local operator actions and sends them one worker at a
 time. Socket callers cannot provide arbitrary package commands. A missing
 maintenance acknowledgement stops the stage. Successful certification
 and a fresh READY reply are required before advancing past a canary.
+
+## Portable worker boundary
+
+The native worker trusts a locally provisioned CA, peer role and exact controller leaf fingerprint. Canonical framed messages have bounded lifetimes and sizes. A pinned controller is trusted to authorize jobs. TLS protects transport replay. A job reservation binds a request identifier to its canonical scope before process creation. A matching completed request returns stored evidence. A collision or unfinished reservation refuses execution. This does not provide exactly-once delivery or a general persistent nonce ledger for management operations. Protect state against deletion and rollback. Do not run concurrent management writers for a shared state directory.
+
+The host checks chunk sequence, archive and entry hashes, path locality, case collisions, sizes, manifest membership and file type before launching a script. ZIP expansion is bounded. Linux required mode uses Bubblewrap with isolated namespaces and read-only runtime mounts. Compatibility-uncontained runs with the service account's filesystem and network permissions. Only use it with trusted workloads. Declared offline does not establish network isolation in that mode. Timeouts and output bounds do not guarantee descendant cleanup, CPU quotas or disk quotas. A compromised service account can forge local evidence. Receipt hashes assert consistency only.
