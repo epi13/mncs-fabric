@@ -235,7 +235,7 @@ CREATE TEMP TRIGGER advance AFTER UPDATE OF phase ON stages WHEN NEW.phase IN ('
  'failed',json(CASE NEW.phase WHEN 'FAIL' THEN 'true' ELSE 'false' END),
  'management_state',CASE NEW.phase WHEN 'PASS' THEN 'READY' ELSE 'UNKNOWN' END,
  'certification_identity',NEW.cert,'phase',OLD.phase,'diagnostic',CASE WHEN NEW.phase='FAIL' THEN
- coalesce((SELECT substr(detail,1,128) FROM stage_log WHERE run=NEW.run AND pos=NEW.pos AND phase=OLD.phase ORDER BY rowid DESC LIMIT 1),'NO_VERIFIED_REPLY') END,'restart_required',json(CASE NEW.restart WHEN 1 THEN 'true' ELSE 'false' END)))
+ coalesce((SELECT substr(detail,1,128) FROM stage_log WHERE run=NEW.run AND pos=NEW.pos AND phase=OLD.phase ORDER BY rowid DESC LIMIT 1),'NO_VERIFIED_REPLY') ELSE (SELECT detail FROM stage_log WHERE run=NEW.run AND pos=NEW.pos AND detail='OPTIONAL_OLLAMA_OFFLINE' LIMIT 1) END,'restart_required',json(CASE NEW.restart WHEN 1 THEN 'true' ELSE 'false' END)))
  WHERE id=NEW.run;
  UPDATE deployments SET active=0,plan=json_set(plan,'$.state','STOPPED','$.canary_status',
  CASE WHEN NEW.pos<=plan->>'canary_count' THEN 'CANARY_FAILED' ELSE 'ROLLOUT_STOPPED' END)
@@ -246,6 +246,23 @@ CREATE TEMP TRIGGER advance AFTER UPDATE OF phase ON stages WHEN NEW.phase IN ('
  WHERE id=NEW.run AND active AND NOT EXISTS(SELECT 1 FROM head);
 END;
 CREATE TABLE IF NOT EXISTS stage_log(run INTEGER,pos INTEGER,phase TEXT,at INTEGER,outcome TEXT,detail TEXT);
+-- Older agents fail both discovery layers when only the CLI is installed.
+-- Preserve the signed report and require independent READY verification.
+CREATE TEMP VIEW optional_ollama AS
+ WITH report AS (SELECT b->'$.payload.certification' cert FROM input),
+ layers AS (SELECT value->>'name' name,value->>'status' status,value->>'applicable' applicable
+            FROM report,json_each(cert,'$.layers'))
+ SELECT 1 FROM report WHERE cert->>'schema_version'='mncs-fabric.certification-result.v0.1'
+ AND cert->>'disposition'='FAILED' AND cert->>'failing_layer'='ollama'
+ AND json_type(cert,'$.profiles')='array' AND json_type(cert,'$.layers')='array'
+ AND step6(13,
+   (SELECT count(*) FROM json_each(cert,'$.profiles') WHERE value IN ('mncs-inference-worker','mncs-mnel-worker')),
+   (SELECT count(*) FROM layers WHERE name NOT IN ('ollama','model_discovery')
+    AND NOT ((status IS 'PASS' AND applicable IS 1) OR (status IS 'SKIP' AND applicable IS 0))),
+   (SELECT count(*)>=9 AND count(DISTINCT name)=count(*) AND
+    sum(name IN ('connectivity','execution') AND status='PASS')=2 AND
+    sum(name IN ('repository_access','github','forge','inference','harness'))=5 FROM layers),
+   (SELECT count(*) FROM layers WHERE name IN ('ollama','model_discovery') AND status='FAIL' AND applicable=1),0)=1;
 CREATE TEMP TABLE ack AS SELECT run,pos,phase,config,command FROM stages LIMIT 0;
 
 CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) BEGIN
@@ -515,14 +532,15 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  DELETE FROM ack;
  INSERT INTO ack SELECT run,pos,phase,config,command FROM head WHERE worker=NEW.peer AND command=NEW.b->>'request_id' AND NEW.kind IN (4,7);
  INSERT INTO stage_log SELECT run,pos,phase,unixepoch(),NEW.b->>'message_type',
- CASE phase WHEN 'CERTIFY' THEN coalesce(NEW.b->>'$.payload.certification.failing_layer',
+ CASE WHEN phase='CERTIFY' AND EXISTS(SELECT 1 FROM optional_ollama) THEN 'OPTIONAL_OLLAMA_OFFLINE'
+ WHEN phase='CERTIFY' THEN coalesce(NEW.b->>'$.payload.certification.failing_layer',
  CASE WHEN NEW.b->>'$.payload.certification.disposition' IS NOT 'CERTIFIED' THEN 'NOT_CERTIFIED'
  WHEN NEW.b->>'$.payload.inventory.inventory_identity' IS NOT digest(canon(json_remove(NEW.b->'$.payload.inventory','$.inventory_identity'))) THEN 'INVENTORY_IDENTITY'
  WHEN NEW.b->>'$.payload.certification.certification_identity' IS NOT digest(canon(json_remove(NEW.b->'$.payload.certification','$.certification_identity'))) THEN 'CERTIFICATE_IDENTITY'
  WHEN config->>'version' IS NOT NULL AND config->>'version' IS NOT NEW.b->>'$.payload.inventory.fabric.worker_version' THEN 'VERSION_MISMATCH'
  ELSE 'CERTIFIED' END)
- WHEN 'STATUS' THEN NEW.b->>'$.payload.state.state'
- WHEN 'APPLY' THEN coalesce((SELECT value->>'failure_class' FROM json_each(NEW.b,'$.payload.results') WHERE value->>'disposition'<>'PASS' LIMIT 1),'MAINTENANCE_REPLY') END
+ WHEN phase='STATUS' THEN NEW.b->>'$.payload.state.state'
+ WHEN phase='APPLY' THEN coalesce((SELECT value->>'failure_class' FROM json_each(NEW.b,'$.payload.results') WHERE value->>'disposition'<>'PASS' LIMIT 1),'MAINTENANCE_REPLY') END
  FROM ack;
  UPDATE stages SET phase=CASE
  WHEN phase='APPLY' AND NEW.b->>'message_type'='worker.maintenance.result'
@@ -532,7 +550,7 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  OR r.value->>'target' IS NOT json_extract(stages.config,'$.actions['||r.key||'].target'))
  THEN CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.b,'$.payload.results') WHERE value->>'restart_required'=1) THEN 'RESTART' ELSE 'CERTIFY' END
  WHEN phase='CERTIFY' AND NEW.b->>'message_type'='worker.certify.result'
- AND NEW.b->>'$.payload.certification.disposition'='CERTIFIED'
+ AND (NEW.b->>'$.payload.certification.disposition'='CERTIFIED' OR EXISTS(SELECT 1 FROM optional_ollama))
  AND NEW.b->>'$.payload.certification.worker_identity'=worker AND NEW.b->>'$.payload.inventory.worker_identity'=worker
  AND NEW.b->'$.payload.certification.profiles'=coalesce(config->'profiles','[]')
  AND NEW.b->>'$.payload.certification.inventory_identity'=NEW.b->>'$.payload.inventory.inventory_identity'
