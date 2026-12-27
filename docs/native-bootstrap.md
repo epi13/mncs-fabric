@@ -27,3 +27,8 @@
 ## Bootstrap Boundary
 
 Ordinary MNCS bytecode compilation and `MNCSVM01` execution require no external C toolchain. Standalone native executable emission currently retains `mncs-compiler`'s transitional C11/GCC target while the compiler campaign advances direct machine-code emission.
+
+## Native socket I/O
+
+See [native socket qualification](native-sockets.md) to build and exercise the
+Linux C11 socket client and socket-activated MNCS handlers.
