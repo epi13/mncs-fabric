@@ -1,0 +1,273 @@
+mncs 0.19;
+
+// Canonical MNCS-native Fabric capability-aware placement and scheduling.
+//
+// Enforces Fabric architectural invariants:
+// - Schedules strictly by capability, liveness, observation freshness, provenance trust,
+//   management state, availability window, concurrency slot, and resource headroom.
+// - Worker names are NEVER consulted in scheduling logic.
+// - Unknown or malformed capability observations NEVER silently become compatible.
+// - Consumer-declared capability hints NEVER satisfy admission requirements.
+// - Native vs. emulated execution modes remain strictly separated.
+// - Deterministic preference ranking and bounded replica admission (1 <= replicas <= 64).
+module mncs.fabric.placement.v1;
+
+use mncs.fabric.worker.v1 as fw;
+
+// Execution backend modes:
+// 0=NativeBytecode (MNCSVM01 direct execution, no host C compiler)
+// 1=NativeElf (compiled machine-code artifact)
+// 2=Emulated (explicitly tagged execution.emulated, never presented as native)
+
+// Placement refusal reason codes:
+// 0=Admitted
+// 1=RejectedWorkerUnavailable (presence != ACTIVE or lease expired)
+// 2=RejectedStaleObservation
+// 3=RejectedUnknownOrMalformedObservation
+// 4=RejectedUntrustedProvenance (ConsumerDeclared or Unknown)
+// 5=RejectedManagementState (draining/maintenance/verifying/degraded/quarantined/cert_failed)
+// 6=RejectedWindowClosed
+// 7=RejectedSlotExhausted
+// 8=RejectedCapabilityMismatch
+// 9=RejectedInsufficientMemory
+// 10=RejectedInsufficientStorage
+// 11=RejectedInvalidReplicas
+// 12=RejectedAuthorityDenied
+
+record WorkloadSpec {
+    required_caps: u64,
+    preferred_caps: u64,
+    execution_mode: u64,
+    min_mem_mib: u64,
+    min_storage_mib: u64,
+    replicas: u64,
+    priority: i64,
+    idempotent_safe: bool,
+    authority_valid: bool,
+    authority_revoked: bool,
+    authority_expired: bool
+}
+
+record PlacementDecision {
+    admitted: bool,
+    reason_code: u64,
+    preference_hits: u64,
+    resource_constrained: bool,
+    execution_mode: u64,
+    is_emulated: bool,
+    worker_id_hex: [byte; 32]
+}
+
+fn popcount_u64(x: u64) -> (result: u64) {
+    let one: u64 = 1;
+    iterate i up_to 64 carrying acc: u64 = 0 {
+        next acc = acc +% ((x >> i) & one);
+    }
+    return acc;
+}
+
+fn replicas_valid(replicas: u64) -> (result: bool) {
+    return replicas >= 1 && replicas <= 64;
+}
+
+fn replicas_satisfied(eligible_count: u64, replicas: u64) -> (result: bool) {
+    return replicas_valid(replicas) && eligible_count >= replicas;
+}
+
+fn slot_admits(active: u64, concurrency_limit: u64) -> (result: bool) {
+    return active < concurrency_limit;
+}
+
+// Effective priority: lower value dispatches first; stored 0 folds to default 100.
+fn effective_priority(priority: i64) -> (result: i64) {
+    return select(priority == 0, 100, priority);
+}
+
+// Pairwise preference ranking: more preference hits wins; tie prefers non-constrained.
+fn rank_prefers(
+    a_pref_hits: u64,
+    a_constrained: bool,
+    b_pref_hits: u64,
+    b_constrained: bool
+) -> (result: bool) {
+    if a_pref_hits < b_pref_hits { return false; }
+    if a_pref_hits > b_pref_hits { return true; }
+    if a_constrained { return false; }
+    return b_constrained;
+}
+
+fn evaluate_worker(
+    w: fw.WorkerRecord,
+    wl: WorkloadSpec,
+    now_ts: u64,
+    now_min: u64
+) -> (result: PlacementDecision) {
+    let is_emulated: bool = wl.execution_mode == 2;
+    let res_con: bool = w.resources.resource_constrained;
+
+    if !replicas_valid(wl.replicas) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 11,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 1. Rights & Provenance authority validity check.
+    if !wl.authority_valid || wl.authority_revoked || wl.authority_expired {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 12,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 2. Worker liveness & lease check.
+    if !fw.worker_is_live(w.presence, now_ts, w.lease_expires_at) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 1,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 3. Observation freshness check.
+    if !fw.observation_is_fresh(w.obs_captured_at, now_ts, w.obs_max_age_secs) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 2,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 4. Unknown / malformed observation NEVER becomes compatible.
+    if w.obs_unknown_or_malformed {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 3,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 5. Provenance trust check (WorkerObserved or OperatorAsserted only).
+    if !fw.provenance_is_trusted(w.provenance_class) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 4,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 6. Management state & certification gate.
+    if !fw.management_allows_work(w.mgmt_state, w.cert_failed) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 5,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 7. Operator availability window check.
+    if !fw.window_open(w.window.day_in, w.window.begin_min, w.window.finish_min, now_min) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 6,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 8. Concurrency slot availability.
+    if !slot_admits(w.resources.active_slots, w.resources.concurrency_limit) {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 7,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 9. Capability matching (including direct MNCSVM01 bytecode mode bit 256 if requested).
+    let mode_cap: u64 = select(wl.execution_mode == 0, 256, select(wl.execution_mode == 1, 64, 128));
+    let full_required: u64 = wl.required_caps | mode_cap;
+    if (w.cap_bits & full_required) != full_required {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 8,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    // 10. Resource headroom checks.
+    if w.resources.mem_avail_mib < wl.min_mem_mib {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 9,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+    if w.resources.storage_avail_mib < wl.min_storage_mib {
+        return PlacementDecision {
+            admitted: false,
+            reason_code: 10,
+            preference_hits: 0,
+            resource_constrained: res_con,
+            execution_mode: wl.execution_mode,
+            is_emulated: is_emulated,
+            worker_id_hex: w.worker_id_hex
+        };
+    }
+
+    let pref_hits: u64 = popcount_u64(w.cap_bits & wl.preferred_caps);
+    return PlacementDecision {
+        admitted: true,
+        reason_code: 0,
+        preference_hits: pref_hits,
+        resource_constrained: res_con,
+        execution_mode: wl.execution_mode,
+        is_emulated: is_emulated,
+        worker_id_hex: w.worker_id_hex
+    };
+}

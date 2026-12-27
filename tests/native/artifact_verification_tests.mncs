@@ -1,0 +1,66 @@
+mncs 0.19;
+
+module mncs.fabric.tests.artifact_verification;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.artifact.v1 as fa;
+
+fn expected_bc_digest() -> (result: [byte; 64]) {
+    return [
+        48, 97, 101, 48, 50, 50, 102, 55, 102, 57, 54, 54, 52, 56, 55, 100,
+        49, 52, 97, 54, 101, 97, 49, 48, 98, 51, 52, 102, 52, 57, 50, 52,
+        49, 50, 51, 56, 50, 101, 100, 49, 48, 54, 51, 101, 100, 57, 54, 50,
+        101, 100, 102, 101, 56, 49, 100, 99, 54, 49, 50, 51, 56, 54, 98, 50
+    ];
+}
+
+test direct_bytecode_verification_and_guards() -> (result: TestResult) {
+    let payload: [byte; up_to 1024] = [77, 78, 67, 83, 86, 77, 48, 49, 1, 2, 3, 4];
+    let dig: [byte; 64] = expected_bc_digest();
+
+    let env_ok: fa.ArtifactEnvelope = fa.ArtifactEnvelope {
+        artifact_kind: 0,
+        expected_bytes: 12,
+        bytes_received: 12,
+        expected_digest_hex: dig,
+        idempotency_token: 42,
+        last_seen_token: 41,
+        authorized_scope_bits: 7,
+        requested_scope_bits: 3,
+        authority_active: true
+    };
+    let v_ok: fa.ArtifactVerification = fa.verify_artifact_envelope(env_ok, payload);
+
+    let env_exp: fa.ArtifactEnvelope = fa.ArtifactEnvelope {
+        artifact_kind: 0, expected_bytes: 12, bytes_received: 12,
+        expected_digest_hex: dig, idempotency_token: 43, last_seen_token: 42,
+        authorized_scope_bits: 3, requested_scope_bits: 7, authority_active: true
+    };
+    let v_exp: fa.ArtifactVerification = fa.verify_artifact_envelope(env_exp, payload);
+
+    let env_dup: fa.ArtifactEnvelope = fa.ArtifactEnvelope {
+        artifact_kind: 0, expected_bytes: 12, bytes_received: 12,
+        expected_digest_hex: dig, idempotency_token: 42, last_seen_token: 42,
+        authorized_scope_bits: 7, requested_scope_bits: 3, authority_active: true
+    };
+    let v_dup: fa.ArtifactVerification = fa.verify_artifact_envelope(env_dup, payload);
+
+    let env_trunc: fa.ArtifactEnvelope = fa.ArtifactEnvelope {
+        artifact_kind: 0, expected_bytes: 12, bytes_received: 8,
+        expected_digest_hex: dig, idempotency_token: 44, last_seen_token: 42,
+        authorized_scope_bits: 7, requested_scope_bits: 3, authority_active: true
+    };
+    let v_trunc: fa.ArtifactVerification = fa.verify_artifact_envelope(env_trunc, payload);
+
+    let bad_magic: [byte; up_to 1024] = [66, 65, 68, 77, 65, 71, 73, 67, 1, 2, 3, 4];
+    let v_bad: fa.ArtifactVerification = fa.verify_artifact_envelope(env_ok, bad_magic);
+
+    let ok: bool = v_ok.valid && v_ok.reason_code == 0 && v_ok.is_direct_bytecode
+        && !v_exp.valid && v_exp.reason_code == 5
+        && !v_dup.valid && v_dup.reason_code == 4
+        && !v_trunc.valid && v_trunc.reason_code == 1
+        && !v_bad.valid && v_bad.reason_code == 3;
+
+    return from_assertion(equals_bool(true, ok, 60201));
+}

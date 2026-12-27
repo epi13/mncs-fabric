@@ -1,5 +1,7 @@
 # MNCS Fabric
 
+> **Gen-10 Native Convergence**: `mncs-fabric` is implemented in pure MNCS (`src/fabric/*.mncs`, `tests/native/*.mncs`, and `mncs/*.mncs`) with zero maintained host-language source files. See [`docs/native-bootstrap.md`](docs/native-bootstrap.md) and [`evidence/gen10-native-fabric-convergence-20261226.json`](evidence/gen10-native-fabric-convergence-20261226.json).
+
 <!-- MNCS:generated:begin -->
 ## Project entry
 

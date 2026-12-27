@@ -1,0 +1,128 @@
+mncs 0.19;
+
+module mncs.fabric.tests.worker_placement;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.worker.v1 as fw;
+use mncs.fabric.placement.v1 as fp;
+
+test enrollment_mgmt_and_windows() -> (result: TestResult) {
+    let ok_auth: bool = fw.authorization_status(true, true, true, true) == 3
+        && fw.authorization_status(false, true, false, true) == 2
+        && fw.authorization_status(false, false, true, true) == 2
+        && fw.authorization_status(false, false, false, true) == 1
+        && fw.authorization_status(false, false, false, false) == 0;
+
+    let ok_req: bool = fw.request_status(true, 1, 3) == 1
+        && fw.request_status(false, 0, 2) == 3
+        && fw.request_status(false, 0, 0) == 0;
+
+    let ok_mgmt: bool = !fw.management_transition_allowed(0, 0, false)
+        && fw.management_transition_allowed(0, 2, false)
+        && !fw.management_transition_allowed(4, 0, true)
+        && fw.management_transition_allowed(4, 0, false)
+        && !fw.management_allows_work(2, false)
+        && fw.management_allows_work(0, false);
+
+    let ok_win: bool = fw.window_open(true, 0, 0, 720)
+        && !fw.window_open(false, 0, 0, 720)
+        && fw.window_open(true, 480, 1020, 600)
+        && !fw.window_open(true, 480, 1020, 1100)
+        && fw.window_open(true, 1320, 360, 120)
+        && fw.window_open(true, 1320, 360, 1380)
+        && !fw.window_open(true, 1320, 360, 720);
+
+    let ok_rank: bool = fp.rank_prefers(3, true, 2, false)
+        && fp.rank_prefers(2, false, 2, true)
+        && !fp.rank_prefers(2, false, 2, false)
+        && !fp.replicas_valid(0) && !fp.replicas_valid(65) && fp.replicas_valid(4)
+        && fp.effective_priority(0) == 100 && fp.effective_priority(10) == 10;
+
+    return from_assertion(equals_bool(
+        true,
+        ok_auth && ok_req && ok_mgmt && ok_win && ok_rank,
+        60101
+    ));
+}
+
+test capability_placement_positive_and_negative() -> (result: TestResult) {
+    let seed: [byte; up_to 1024] = [97, 108, 112, 105, 110, 101, 45, 48, 49];
+    let w_alpine: fw.WorkerRecord = fw.make_worker(seed, 2, 1000, 4096, 16384, 4, false);
+
+    let wl: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 9,
+        preferred_caps: 3072,
+        execution_mode: 0,
+        min_mem_mib: 512,
+        min_storage_mib: 128,
+        replicas: 1,
+        priority: 0,
+        idempotent_safe: true,
+        authority_valid: true,
+        authority_revoked: false,
+        authority_expired: false
+    };
+
+    let d_ok: fp.PlacementDecision = fp.evaluate_worker(w_alpine, wl, 1050, 600);
+    let d_exp: fp.PlacementDecision = fp.evaluate_worker(w_alpine, wl, 1400, 600);
+
+    let w_unk: fw.WorkerRecord = fw.WorkerRecord {
+        worker_id_hex: w_alpine.worker_id_hex,
+        membership_id_hex: w_alpine.membership_id_hex,
+        profile_kind: w_alpine.profile_kind,
+        mgmt_state: 0,
+        cert_failed: false,
+        presence: 0,
+        lease_expires_at: 2000,
+        obs_captured_at: 1000,
+        obs_max_age_secs: 600,
+        provenance_class: 0,
+        obs_unknown_or_malformed: true,
+        cap_bits: w_alpine.cap_bits,
+        resources: w_alpine.resources,
+        window: w_alpine.window
+    };
+    let d_unk: fp.PlacementDecision = fp.evaluate_worker(w_unk, wl, 1050, 600);
+
+    let w_cons: fw.WorkerRecord = fw.WorkerRecord {
+        worker_id_hex: w_alpine.worker_id_hex,
+        membership_id_hex: w_alpine.membership_id_hex,
+        profile_kind: w_alpine.profile_kind,
+        mgmt_state: 0,
+        cert_failed: false,
+        presence: 0,
+        lease_expires_at: 2000,
+        obs_captured_at: 1000,
+        obs_max_age_secs: 600,
+        provenance_class: 2,
+        obs_unknown_or_malformed: false,
+        cap_bits: w_alpine.cap_bits,
+        resources: w_alpine.resources,
+        window: w_alpine.window
+    };
+    let d_cons: fp.PlacementDecision = fp.evaluate_worker(w_cons, wl, 1050, 600);
+
+    let wl_cuda: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 512, preferred_caps: 0, execution_mode: 0,
+        min_mem_mib: 512, min_storage_mib: 128, replicas: 1, priority: 0,
+        idempotent_safe: true, authority_valid: true, authority_revoked: false, authority_expired: false
+    };
+    let d_cuda: fp.PlacementDecision = fp.evaluate_worker(w_alpine, wl_cuda, 1050, 600);
+
+    let wl_rev: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 9, preferred_caps: 0, execution_mode: 0,
+        min_mem_mib: 512, min_storage_mib: 128, replicas: 1, priority: 0,
+        idempotent_safe: true, authority_valid: true, authority_revoked: true, authority_expired: false
+    };
+    let d_rev: fp.PlacementDecision = fp.evaluate_worker(w_alpine, wl_rev, 1050, 600);
+
+    let ok: bool = d_ok.admitted && d_ok.reason_code == 0 && d_ok.preference_hits == 2 && !d_ok.is_emulated
+        && !d_exp.admitted && d_exp.reason_code == 1
+        && !d_unk.admitted && d_unk.reason_code == 3
+        && !d_cons.admitted && d_cons.reason_code == 4
+        && !d_cuda.admitted && d_cuda.reason_code == 8
+        && !d_rev.admitted && d_rev.reason_code == 12;
+
+    return from_assertion(equals_bool(true, ok, 60102));
+}

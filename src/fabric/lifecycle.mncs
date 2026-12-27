@@ -1,0 +1,253 @@
+mncs 0.19;
+
+// Canonical MNCS-native Fabric distributed workload lifecycle, retry/recovery,
+// reconnect backoff, result validation, and self-identifying execution receipts.
+//
+// Enforces distributed invariants:
+// - Terminal states are Completed(4), Failed(5), Cancelled(6), TimedOut(7).
+// - Remote worker loss resolves to Unknown(8), NEVER fabricated into Completed.
+// - Non-idempotent workloads with external effects are NEVER blindly retried.
+// - Delayed results from superseded attempt generations are rejected.
+// - Malformed results or missing provenance bindings are rejected.
+// - Emulated execution receipts explicitly record `is_emulated = true` and are
+//   never presented as physical native execution.
+module mncs.fabric.lifecycle.v1;
+
+use mncs.std.checked_arith.v1 as arith;
+
+// Workload states:
+// 0=Queued, 1=Admitted, 2=Transferring, 3=Executing,
+// 4=Completed, 5=Failed, 6=Cancelled, 7=TimedOut, 8=Unknown
+
+// Hold reasons:
+// 0=Dispatch, 1=PausedHold, 2=NoEligibleHold, 3=AuthorityHold
+
+// Retry verdicts:
+// 0=RetryAllowed
+// 1=DeniedNonIdempotentExternalEffects
+// 2=DeniedRetryLimitExhausted
+// 3=DeniedCancelledOrTerminal
+// 4=DeniedAuthorityRevoked
+
+// Result validation verdicts:
+// 0=Accepted
+// 1=RejectedStaleGeneration (delayed result from old attempt)
+// 2=RejectedWorkerMismatch
+// 3=RejectedArtifactDigestMismatch
+// 4=RejectedMalformedPayload
+// 5=RejectedRemoteLossUnknown (worker disconnected before result)
+
+record RetryDecision {
+    allow_retry: bool,
+    reason_code: u64,
+    next_attempt: u64,
+    backoff_ms: u64
+}
+
+record ExecutionReceipt {
+    accepted: bool,
+    validation_code: u64,
+    final_state: u64,
+    attempt_generation: u64,
+    worker_id_hex: [byte; 32],
+    artifact_digest_hex: [byte; 64],
+    host_profile_kind: u64,
+    execution_mode: u64,
+    is_emulated: bool,
+    exit_code: i64,
+    peak_rss_kib: u64,
+    elapsed_ms: u64
+}
+
+fn is_terminal(state: u64) -> (result: bool) {
+    return state == 4 || state == 5 || state == 6 || state == 7;
+}
+
+// Dispatch hold reason: authority hold outranks pause; pause outranks missing eligibility.
+fn dispatch_hold_reason(
+    authority_ok: bool,
+    operator_paused: bool,
+    has_eligible_worker: bool
+) -> (result: u64) {
+    if !authority_ok { return 3; }
+    if operator_paused { return 1; }
+    if !has_eligible_worker { return 2; }
+    return 0;
+}
+
+// Bounded exponential reconnect/retry backoff in milliseconds (capped at max_backoff_ms).
+fn reconnect_delay_ms(base_ms: u64, attempt: u64, max_backoff_ms: u64) -> (result: u64) {
+    let shift: u64 = select(attempt > 10, 10, attempt);
+    let one: u64 = 1;
+    let factor: u64 = one << shift;
+    let raw: u64 = arith.saturating_mul_u64(base_ms, factor);
+    return select(raw > max_backoff_ms, max_backoff_ms, raw);
+}
+
+// Effect-safe retry & recovery decision.
+fn evaluate_retry(
+    state: u64,
+    idempotent_safe: bool,
+    attempt: u64,
+    max_retries: u64,
+    authority_active: bool,
+    base_backoff_ms: u64,
+    max_backoff_ms: u64
+) -> (result: RetryDecision) {
+    if !authority_active {
+        return RetryDecision {
+            allow_retry: false,
+            reason_code: 4,
+            next_attempt: attempt,
+            backoff_ms: 0
+        };
+    }
+    if state == 4 || state == 6 {
+        return RetryDecision {
+            allow_retry: false,
+            reason_code: 3,
+            next_attempt: attempt,
+            backoff_ms: 0
+        };
+    }
+    if !idempotent_safe {
+        return RetryDecision {
+            allow_retry: false,
+            reason_code: 1,
+            next_attempt: attempt,
+            backoff_ms: 0
+        };
+    }
+    if attempt >= max_retries {
+        return RetryDecision {
+            allow_retry: false,
+            reason_code: 2,
+            next_attempt: attempt,
+            backoff_ms: 0
+        };
+    }
+    let next_att: u64 = arith.saturating_add_u64(attempt, 1);
+    let delay: u64 = reconnect_delay_ms(base_backoff_ms, attempt, max_backoff_ms);
+    return RetryDecision {
+        allow_retry: true,
+        reason_code: 0,
+        next_attempt: next_att,
+        backoff_ms: delay
+    };
+}
+
+// Validate a returned worker result and produce a self-identifying execution receipt.
+fn collect_execution_receipt(
+    expected_generation: u64,
+    reported_generation: u64,
+    expected_worker_id: [byte; 32],
+    reported_worker_id: [byte; 32],
+    expected_artifact_digest: [byte; 64],
+    reported_artifact_digest: [byte; 64],
+    worker_disconnected: bool,
+    result_malformed: bool,
+    timed_out: bool,
+    host_profile_kind: u64,
+    execution_mode: u64,
+    exit_code: i64,
+    peak_rss_kib: u64,
+    elapsed_ms: u64
+) -> (result: ExecutionReceipt) {
+    let is_emulated: bool = execution_mode == 2;
+
+    if worker_disconnected {
+        return ExecutionReceipt {
+            accepted: false,
+            validation_code: 5,
+            final_state: 8,
+            attempt_generation: expected_generation,
+            worker_id_hex: expected_worker_id,
+            artifact_digest_hex: expected_artifact_digest,
+            host_profile_kind: host_profile_kind,
+            execution_mode: execution_mode,
+            is_emulated: is_emulated,
+            exit_code: -1,
+            peak_rss_kib: 0,
+            elapsed_ms: elapsed_ms
+        };
+    }
+    if reported_generation != expected_generation {
+        return ExecutionReceipt {
+            accepted: false,
+            validation_code: 1,
+            final_state: 8,
+            attempt_generation: reported_generation,
+            worker_id_hex: reported_worker_id,
+            artifact_digest_hex: reported_artifact_digest,
+            host_profile_kind: host_profile_kind,
+            execution_mode: execution_mode,
+            is_emulated: is_emulated,
+            exit_code: exit_code,
+            peak_rss_kib: peak_rss_kib,
+            elapsed_ms: elapsed_ms
+        };
+    }
+    if reported_worker_id != expected_worker_id {
+        return ExecutionReceipt {
+            accepted: false,
+            validation_code: 2,
+            final_state: 5,
+            attempt_generation: reported_generation,
+            worker_id_hex: reported_worker_id,
+            artifact_digest_hex: reported_artifact_digest,
+            host_profile_kind: host_profile_kind,
+            execution_mode: execution_mode,
+            is_emulated: is_emulated,
+            exit_code: exit_code,
+            peak_rss_kib: peak_rss_kib,
+            elapsed_ms: elapsed_ms
+        };
+    }
+    if reported_artifact_digest != expected_artifact_digest {
+        return ExecutionReceipt {
+            accepted: false,
+            validation_code: 3,
+            final_state: 5,
+            attempt_generation: reported_generation,
+            worker_id_hex: reported_worker_id,
+            artifact_digest_hex: reported_artifact_digest,
+            host_profile_kind: host_profile_kind,
+            execution_mode: execution_mode,
+            is_emulated: is_emulated,
+            exit_code: exit_code,
+            peak_rss_kib: peak_rss_kib,
+            elapsed_ms: elapsed_ms
+        };
+    }
+    if result_malformed {
+        return ExecutionReceipt {
+            accepted: false,
+            validation_code: 4,
+            final_state: 5,
+            attempt_generation: reported_generation,
+            worker_id_hex: reported_worker_id,
+            artifact_digest_hex: reported_artifact_digest,
+            host_profile_kind: host_profile_kind,
+            execution_mode: execution_mode,
+            is_emulated: is_emulated,
+            exit_code: exit_code,
+            peak_rss_kib: peak_rss_kib,
+            elapsed_ms: elapsed_ms
+        };
+    }
+    let final_st: u64 = select(timed_out, 7, select(exit_code == 0, 4, 5));
+    return ExecutionReceipt {
+        accepted: true,
+        validation_code: 0,
+        final_state: final_st,
+        attempt_generation: reported_generation,
+        worker_id_hex: reported_worker_id,
+        artifact_digest_hex: reported_artifact_digest,
+        host_profile_kind: host_profile_kind,
+        execution_mode: execution_mode,
+        is_emulated: is_emulated,
+        exit_code: exit_code,
+        peak_rss_kib: peak_rss_kib,
+        elapsed_ms: elapsed_ms
+    };
+}

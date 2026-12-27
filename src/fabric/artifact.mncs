@@ -1,0 +1,137 @@
+mncs 0.19;
+
+// Canonical MNCS-native Fabric artifact distribution, direct `MNCSVM01` bytecode
+// verification, transfer completeness, duplicate delivery detection, and
+// Rights & Provenance authority scope non-expansion.
+//
+// Enables Fabric workers (including `mncs-alpine` and constrained ARM64/RISC-V nodes)
+// to receive, verify, and directly execute MNCS bytecode without a local C compiler,
+// Python runtime, or Rust toolchain.
+module mncs.fabric.artifact.v1;
+
+use mncs.std.sha256.v1 as sha256;
+use mncs.std.hex.v1 as hex;
+
+// Artifact kinds:
+// 0=MncsVmBytecode (MNCSVM01 direct bytecode image)
+// 1=NativeElf (compiled machine-code binary)
+// 2=ExecutionBundle (content-addressed bundle)
+
+// Verification refusal codes:
+// 0=Valid
+// 1=InterruptedTransfer (bytes_received != expected_bytes)
+// 2=DigestMismatch (SHA-256 content identity mismatch)
+// 3=InvalidBytecodeMagic (missing "MNCSVM01" header)
+// 4=DuplicateDelivery (already executed idempotency token)
+// 5=AuthorityScopeExpanded (worker requested scope exceeds authorized scope)
+// 6=AuthorityInvalidOrRevoked
+
+record ArtifactEnvelope {
+    artifact_kind: u64,
+    expected_bytes: u64,
+    bytes_received: u64,
+    expected_digest_hex: [byte; 64],
+    idempotency_token: u64,
+    last_seen_token: u64,
+    authorized_scope_bits: u64,
+    requested_scope_bits: u64,
+    authority_active: bool
+}
+
+record ArtifactVerification {
+    valid: bool,
+    reason_code: u64,
+    computed_digest_hex: [byte; 64],
+    is_direct_bytecode: bool
+}
+
+fn check_mncsvm01_magic(payload: [byte; up_to 1024]) -> (result: bool) {
+    if payload.len < 8 { return false; }
+    // "MNCSVM01" = [77, 78, 67, 83, 86, 77, 48, 49]
+    let hdr: [byte; up_to 8] = payload[0..8];
+    let expected: [byte; up_to 8] = [77, 78, 67, 83, 86, 77, 48, 49];
+    return hdr == expected;
+}
+
+fn compute_payload_digest_hex(payload: [byte; up_to 1024]) -> (result: [byte; 64]) {
+    let digest: [byte; 32] = sha256.digest_standard(payload);
+    return hex.encode_digest_64(digest);
+}
+
+fn scope_is_subset(requested_scope_bits: u64, authorized_scope_bits: u64) -> (result: bool) {
+    return (requested_scope_bits & authorized_scope_bits) == requested_scope_bits;
+}
+
+fn verify_artifact_envelope(
+    env: ArtifactEnvelope,
+    payload: [byte; up_to 1024]
+) -> (result: ArtifactVerification) {
+    let zero_hex: [byte; 64] = [48; 64];
+    let is_bc: bool = env.artifact_kind == 0;
+
+    // 1. Rights & Provenance authority active & non-expansion check.
+    if !env.authority_active {
+        return ArtifactVerification {
+            valid: false,
+            reason_code: 6,
+            computed_digest_hex: zero_hex,
+            is_direct_bytecode: is_bc
+        };
+    }
+    if !scope_is_subset(env.requested_scope_bits, env.authorized_scope_bits) {
+        return ArtifactVerification {
+            valid: false,
+            reason_code: 5,
+            computed_digest_hex: zero_hex,
+            is_direct_bytecode: is_bc
+        };
+    }
+
+    // 2. Duplicate workload delivery deduplication.
+    if env.idempotency_token != 0 && env.idempotency_token == env.last_seen_token {
+        return ArtifactVerification {
+            valid: false,
+            reason_code: 4,
+            computed_digest_hex: zero_hex,
+            is_direct_bytecode: is_bc
+        };
+    }
+
+    // 3. Interrupted transfer detection.
+    if env.bytes_received != env.expected_bytes || env.expected_bytes != payload.len {
+        return ArtifactVerification {
+            valid: false,
+            reason_code: 1,
+            computed_digest_hex: zero_hex,
+            is_direct_bytecode: is_bc
+        };
+    }
+
+    // 4. Direct MNCSVM01 bytecode magic check.
+    if is_bc && !check_mncsvm01_magic(payload) {
+        return ArtifactVerification {
+            valid: false,
+            reason_code: 3,
+            computed_digest_hex: zero_hex,
+            is_direct_bytecode: true
+        };
+    }
+
+    // 5. Canonical SHA-256 content identity verification.
+    let computed: [byte; 64] = compute_payload_digest_hex(payload);
+    if computed != env.expected_digest_hex {
+        return ArtifactVerification {
+            valid: false,
+            reason_code: 2,
+            computed_digest_hex: computed,
+            is_direct_bytecode: is_bc
+        };
+    }
+
+    return ArtifactVerification {
+        valid: true,
+        reason_code: 0,
+        computed_digest_hex: computed,
+        is_direct_bytecode: is_bc
+    };
+}

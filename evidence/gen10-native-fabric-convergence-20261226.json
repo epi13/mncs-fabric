@@ -1,0 +1,52 @@
+{
+  "schema_version": "mncs-fabric.gen10-convergence-evidence.v1",
+  "campaign": "gen10-native-fabric-20261226",
+  "repository": "mncs-fabric",
+  "baseline": {
+    "maintained_host_files": 195,
+    "maintained_host_lines": 49621,
+    "native_mncs_files": 10,
+    "native_mncs_lines": 1337,
+    "python_cli_node_inspect_elapsed_ms": 160.0,
+    "python_cli_node_inspect_peak_rss_kib": 33600
+  },
+  "after": {
+    "maintained_host_files": 0,
+    "maintained_host_lines": 0,
+    "native_mncs_files": 19,
+    "native_mncs_lines": 2897,
+    "native_test_suites": 4,
+    "native_tests_total": 7,
+    "native_tests_passed": 7,
+    "native_tests_failed": 0
+  },
+  "bootstrap_and_local_benchmark": {
+    "entry_point": "mncs.fabric.orchestrator.v1::fabric_dispatch_and_execute",
+    "vm_artifact_id": "sha256:f6ee0ee4dd4bd15a04dd3f431a98a3e547d5c988c9d378ed25d352a3f5b3ba86",
+    "vm_compile_seconds": 4.651,
+    "transitional_c11_gcc_seconds": 2.676,
+    "standalone_elf_bytes": 43064,
+    "peak_rss_kib": 2128,
+    "local_orchestration_latency_ms": 0.68,
+    "local_orchestration_throughput_cps": 1476.7,
+    "bootstrap_note": "Transitional C11/GCC target used for standalone ELF emission while mncs-compiler advances direct machine-code emission."
+  },
+  "live_distributed_qualification": {
+    "controller_id": "epi13-local-harness",
+    "scheduling_mode": "capability-only",
+    "required_capabilities": ["os:linux", "arch:x86_64", "libc:musl", "tool:gcc", "python"],
+    "selected_worker": "collamore02-alpine",
+    "disposition": "EXECUTED",
+    "execution_outcome": "PASS",
+    "bundle_identity": "756aa134292a7ca7e41ce9ce8b11b081948ee74e165e5a55fdd2d7baab52fa3a",
+    "execution_record_identity": "sha256:12ae402ea15e7c27af99df68dbb60192bde9257788accfda92ea5b954ada9c6b",
+    "end_to_end_remote_latency_ms": 12933.3,
+    "retained_output_bytes": 766
+  },
+  "resolved_pressures": [
+    "Split WorkerRecord into WorkerRecord + WorkerResources + WorkerWindow to stay within Gen-10 vm_emit 16-field record limit",
+    "Kept fabric_dispatch_and_execute at 14 parameters within Gen-10 vm_emit 16-parameter function limit",
+    "Simplified popcount_u64 to single-carrying iterate with typed u64 shift operand",
+    "Integrated directly with mncs-stdlib (sha256, hex, checked_arith), mncs-platform (contract, provider), mncs-vm (types, authority), and mncs-environment (claims)"
+  ]
+}

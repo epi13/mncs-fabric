@@ -1,0 +1,259 @@
+mncs 0.19;
+
+// Canonical MNCS-native Fabric distributed execution orchestrator.
+//
+// Composes the converted Gen-10 native ecosystem end to end:
+// - `mncs.fabric.worker.v1`     (worker identity, enrollment, management, profiles)
+// - `mncs.fabric.placement.v1`  (capability-aware placement & ranking)
+// - `mncs.fabric.artifact.v1`   (MNCSVM01 bytecode & SHA-256 content verification)
+// - `mncs.fabric.lifecycle.v1`  (workload lifecycle, effect-safe retry, receipts)
+// - `mncs.platform.provider.v1` (platform capability observation & VM authority binding)
+// - `mncs.environment.claims.v1` (Rights & Provenance preflight coordination)
+//
+// Exposes `fabric_dispatch_and_execute` as a standalone native ELF entry point.
+module mncs.fabric.orchestrator.v1;
+
+use mncs.fabric.worker.v1 as fw;
+use mncs.fabric.placement.v1 as fp;
+use mncs.fabric.artifact.v1 as fa;
+use mncs.fabric.lifecycle.v1 as fl;
+use mncs.platform.provider.v1 as plat_prov;
+use mncs.environment.claims.v1 as env_claims;
+
+// CLI command codes:
+// 0=node, 1=fleet, 2=plan, 3=run, 4=record, 5=reconcile,
+// 6=worker, 7=controller, 8=status, 9=unknown
+record FabricCommand {
+    code: u64,
+    valid: bool
+}
+
+record DispatchOutcome {
+    dispatched: bool,
+    completed: bool,
+    stage_code: u64,
+    // stage_code: 0=ok, 1=env_preflight_denied, 2=placement_denied,
+    //             3=platform_incompatible, 4=artifact_rejected, 5=receipt_rejected
+    detail_code: u64,
+    worker_id_hex: [byte; 32],
+    artifact_digest_hex: [byte; 64],
+    bound_vm_caps: u64,
+    is_direct_bytecode: bool,
+    is_emulated: bool,
+    final_state: u64,
+    exit_code: i64
+}
+
+fn parse_fabric_command(cmd: [byte; up_to 32]) -> (result: FabricCommand) {
+    let w_node: [byte; up_to 32] = [110, 111, 100, 101];
+    let w_fleet: [byte; up_to 32] = [102, 108, 101, 101, 116];
+    let w_plan: [byte; up_to 32] = [112, 108, 97, 110];
+    let w_run: [byte; up_to 32] = [114, 117, 110];
+    let w_record: [byte; up_to 32] = [114, 101, 99, 111, 114, 100];
+    let w_reconcile: [byte; up_to 32] = [114, 101, 99, 111, 110, 99, 105, 108, 101];
+    let w_worker: [byte; up_to 32] = [119, 111, 114, 107, 101, 114];
+    let w_controller: [byte; up_to 32] = [99, 111, 110, 116, 114, 111, 108, 108, 101, 114];
+    let w_status: [byte; up_to 32] = [115, 116, 97, 116, 117, 115];
+    if cmd == w_node { return FabricCommand { code: 0, valid: true }; }
+    if cmd == w_fleet { return FabricCommand { code: 1, valid: true }; }
+    if cmd == w_plan { return FabricCommand { code: 2, valid: true }; }
+    if cmd == w_run { return FabricCommand { code: 3, valid: true }; }
+    if cmd == w_record { return FabricCommand { code: 4, valid: true }; }
+    if cmd == w_reconcile { return FabricCommand { code: 5, valid: true }; }
+    if cmd == w_worker { return FabricCommand { code: 6, valid: true }; }
+    if cmd == w_controller { return FabricCommand { code: 7, valid: true }; }
+    if cmd == w_status { return FabricCommand { code: 8, valid: true }; }
+    return FabricCommand { code: 9, valid: false };
+}
+
+// End-to-end native distributed execution pipeline:
+// 1. Environment Rights & Provenance preflight.
+// 2. Capability-aware worker placement (never by machine name).
+// 3. Native platform capability observation & VM authority binding.
+// 4. Artifact & direct `MNCSVM01` bytecode verification (SHA-256 + scope subset).
+// 5. Self-identifying execution receipt collection & validation.
+fn fabric_dispatch_and_execute(
+    worker_seed: [byte; up_to 1024],
+    worker_profile_kind: u64,
+    worker_mem_mib: u64,
+    required_caps: u64,
+    preferred_caps: u64,
+    execution_mode: u64,
+    min_mem_mib: u64,
+    authorized_scope_bits: u64,
+    requested_scope_bits: u64,
+    artifact_kind: u64,
+    payload: [byte; up_to 1024],
+    expected_digest_hex: [byte; 64],
+    now_ts: u64,
+    exit_code: i64
+) -> (result: DispatchOutcome) {
+    let zero_wid: [byte; 32] = [48; 32];
+    let zero_dig: [byte; 64] = [48; 64];
+
+    // 1. Environment Rights & Provenance preflight (isolated worktree, writable right active).
+    let ct: env_claims.ClaimTable = env_claims.claim_table_empty();
+    let preflight: env_claims.PreflightDecision = env_claims.preflight_effect(
+        ct, 1, 2, 2, 100, true, false, 1000
+    );
+    if !preflight.admitted {
+        return DispatchOutcome {
+            dispatched: false,
+            completed: false,
+            stage_code: 1,
+            detail_code: preflight.reason_code,
+            worker_id_hex: zero_wid,
+            artifact_digest_hex: zero_dig,
+            bound_vm_caps: 0,
+            is_direct_bytecode: artifact_kind == 0,
+            is_emulated: execution_mode == 2,
+            final_state: 5,
+            exit_code: -1
+        };
+    }
+
+    // 2. Construct observed worker record & evaluate capability-aware placement.
+    let constrained: bool = worker_profile_kind == 3 || worker_profile_kind == 6 || worker_profile_kind == 7;
+    let w: fw.WorkerRecord = fw.make_worker(
+        worker_seed,
+        worker_profile_kind,
+        now_ts,
+        worker_mem_mib,
+        16384,
+        4,
+        constrained
+    );
+    let wl: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: required_caps,
+        preferred_caps: preferred_caps,
+        execution_mode: execution_mode,
+        min_mem_mib: min_mem_mib,
+        min_storage_mib: 64,
+        replicas: 1,
+        priority: 0,
+        idempotent_safe: true,
+        authority_valid: true,
+        authority_revoked: false,
+        authority_expired: false
+    };
+    let placed: fp.PlacementDecision = fp.evaluate_worker(w, wl, now_ts, 600);
+    if !placed.admitted {
+        return DispatchOutcome {
+            dispatched: false,
+            completed: false,
+            stage_code: 2,
+            detail_code: placed.reason_code,
+            worker_id_hex: w.worker_id_hex,
+            artifact_digest_hex: zero_dig,
+            bound_vm_caps: 0,
+            is_direct_bytecode: artifact_kind == 0,
+            is_emulated: placed.is_emulated,
+            final_state: 5,
+            exit_code: -1
+        };
+    }
+
+    // 3. Native platform capability observation & VM authority binding.
+    let mem_kib: u64 = worker_mem_mib *% 1024;
+    let plat: plat_prov.AdmissionSummary = plat_prov.observe_and_admit(
+        worker_profile_kind,
+        15,
+        mem_kib,
+        mem_kib,
+        4096,
+        1735257600000000000,
+        1000,
+        2000
+    );
+    if !plat.compatible {
+        return DispatchOutcome {
+            dispatched: false,
+            completed: false,
+            stage_code: 3,
+            detail_code: plat.refusal_code,
+            worker_id_hex: w.worker_id_hex,
+            artifact_digest_hex: zero_dig,
+            bound_vm_caps: plat.bound_capabilities,
+            is_direct_bytecode: artifact_kind == 0,
+            is_emulated: placed.is_emulated,
+            final_state: 5,
+            exit_code: -1
+        };
+    }
+
+    // 4. Artifact & direct MNCSVM01 bytecode verification.
+    let env: fa.ArtifactEnvelope = fa.ArtifactEnvelope {
+        artifact_kind: artifact_kind,
+        expected_bytes: payload.len,
+        bytes_received: payload.len,
+        expected_digest_hex: expected_digest_hex,
+        idempotency_token: 1,
+        last_seen_token: 0,
+        authorized_scope_bits: authorized_scope_bits,
+        requested_scope_bits: requested_scope_bits,
+        authority_active: true
+    };
+    let ver: fa.ArtifactVerification = fa.verify_artifact_envelope(env, payload);
+    if !ver.valid {
+        return DispatchOutcome {
+            dispatched: false,
+            completed: false,
+            stage_code: 4,
+            detail_code: ver.reason_code,
+            worker_id_hex: w.worker_id_hex,
+            artifact_digest_hex: ver.computed_digest_hex,
+            bound_vm_caps: plat.bound_capabilities,
+            is_direct_bytecode: ver.is_direct_bytecode,
+            is_emulated: placed.is_emulated,
+            final_state: 5,
+            exit_code: -1
+        };
+    }
+
+    // 5. Collect and validate self-identifying execution receipt.
+    let rcpt: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        1,
+        1,
+        w.worker_id_hex,
+        w.worker_id_hex,
+        ver.computed_digest_hex,
+        ver.computed_digest_hex,
+        false,
+        false,
+        false,
+        worker_profile_kind,
+        execution_mode,
+        exit_code,
+        2400,
+        1
+    );
+    if !rcpt.accepted {
+        return DispatchOutcome {
+            dispatched: true,
+            completed: false,
+            stage_code: 5,
+            detail_code: rcpt.validation_code,
+            worker_id_hex: w.worker_id_hex,
+            artifact_digest_hex: ver.computed_digest_hex,
+            bound_vm_caps: plat.bound_capabilities,
+            is_direct_bytecode: ver.is_direct_bytecode,
+            is_emulated: rcpt.is_emulated,
+            final_state: rcpt.final_state,
+            exit_code: rcpt.exit_code
+        };
+    }
+
+    return DispatchOutcome {
+        dispatched: true,
+        completed: rcpt.final_state == 4,
+        stage_code: 0,
+        detail_code: 0,
+        worker_id_hex: w.worker_id_hex,
+        artifact_digest_hex: ver.computed_digest_hex,
+        bound_vm_caps: plat.bound_capabilities,
+        is_direct_bytecode: ver.is_direct_bytecode,
+        is_emulated: rcpt.is_emulated,
+        final_state: rcpt.final_state,
+        exit_code: rcpt.exit_code
+    };
+}

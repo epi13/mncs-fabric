@@ -1,0 +1,71 @@
+mncs 0.19;
+
+module mncs.fabric.tests.orchestrator_integration;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.orchestrator.v1 as fo;
+
+fn expected_bc_digest() -> (result: [byte; 64]) {
+    return [
+        48, 97, 101, 48, 50, 50, 102, 55, 102, 57, 54, 54, 52, 56, 55, 100,
+        49, 52, 97, 54, 101, 97, 49, 48, 98, 51, 52, 102, 52, 57, 50, 52,
+        49, 50, 51, 56, 50, 101, 100, 49, 48, 54, 51, 101, 100, 57, 54, 50,
+        101, 100, 102, 101, 56, 49, 100, 99, 54, 49, 50, 51, 56, 54, 98, 50
+    ];
+}
+
+test cli_command_parsing() -> (result: TestResult) {
+    let c_fleet: fo.FabricCommand = fo.parse_fabric_command([102, 108, 101, 101, 116]);
+    let c_run: fo.FabricCommand = fo.parse_fabric_command([114, 117, 110]);
+    let c_bad: fo.FabricCommand = fo.parse_fabric_command([120, 121, 122]);
+    return from_assertion(equals_bool(
+        true,
+        c_fleet.valid && c_fleet.code == 1
+            && c_run.valid && c_run.code == 3
+            && !c_bad.valid && c_bad.code == 9,
+        60401
+    ));
+}
+
+test alpine_direct_bytecode_dispatch() -> (result: TestResult) {
+    let seed: [byte; up_to 1024] = [97, 108, 112, 105, 110, 101, 45, 119, 49];
+    let payload: [byte; up_to 1024] = [77, 78, 67, 83, 86, 77, 48, 49, 1, 2, 3, 4];
+    let out: fo.DispatchOutcome = fo.fabric_dispatch_and_execute(
+        seed,
+        2,      // Alpine x86_64
+        4096,
+        2057,   // os.linux(1) | arch.x86_64(8) | libc.musl(2048)
+        1024,   // prefer kernel.ebpf
+        0,      // Direct MNCSVM01 bytecode mode
+        512,
+        7,
+        3,
+        0,      // Artifact kind = MncsVmBytecode
+        payload,
+        expected_bc_digest(),
+        1000,
+        0
+    );
+    return from_assertion(equals_bool(
+        true,
+        out.dispatched && out.completed && out.stage_code == 0
+            && out.is_direct_bytecode && !out.is_emulated
+            && out.bound_vm_caps == 2 && out.final_state == 4 && out.exit_code == 0,
+        60402
+    ));
+}
+
+test placement_memory_refusal_on_constrained_rpi() -> (result: TestResult) {
+    let seed: [byte; up_to 1024] = [114, 112, 105, 45, 122, 101, 114, 111, 50];
+    let payload: [byte; up_to 1024] = [77, 78, 67, 83, 86, 77, 48, 49, 1, 2, 3, 4];
+    let out_mem: fo.DispatchOutcome = fo.fabric_dispatch_and_execute(
+        seed, 3, 512, 17, 0, 0, 2048, 7, 3, 0,
+        payload, expected_bc_digest(), 1000, 0
+    );
+    return from_assertion(equals_bool(
+        true,
+        !out_mem.dispatched && out_mem.stage_code == 2 && out_mem.detail_code == 9,
+        60403
+    ));
+}

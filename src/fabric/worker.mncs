@@ -1,0 +1,260 @@
+mncs 0.19;
+
+// Canonical MNCS-native Fabric worker identity, enrollment, management state,
+// availability window, and capability-profile contracts.
+//
+// Expresses Fabric worker semantics natively on top of `mncs.platform.contract.v1`,
+// `mncs.platform.observation.v1`, `mncs.std.sha256.v1`, and `mncs.std.hex.v1`:
+// - Deterministic content-addressed worker/membership identity derivation.
+// - Enrollment authorization & request status lattice (Revoked > Expired > Consumed > Active).
+// - Strict management-state transition table with certification gating (`READY` requires !cert_failed).
+// - Availability windows including empty always-open (begin == finish) and midnight wrap (begin > finish).
+// - Differentiated worker capability profiles (Fedora x86_64, Alpine x86_64, RPi Zero 2 W ARM64,
+//   FreeBSD x86_64, Windows x86_64 + GPU, RISC-V64 SBC, ESP32-S3 constrained).
+// - Explicit observation-class & provenance distinction: `Unknown` never becomes compatible,
+//   and `execution.emulated` is never conflated with `execution.native`.
+module mncs.fabric.worker.v1;
+
+use mncs.std.sha256.v1 as sha256;
+use mncs.std.hex.v1 as hex;
+use mncs.platform.contract.v1 as plat_contract;
+
+// Enrollment authorization status:
+// 0=Active, 1=Consumed, 2=Expired, 3=Revoked
+// Enrollment request status:
+// 0=Pending, 1=Approved, 2=Denied, 3=Expired
+
+// Worker management states:
+// 0=READY, 1=BUSY, 2=DRAINING, 3=MAINTENANCE, 4=VERIFYING, 5=DEGRADED, 6=QUARANTINED
+
+// Worker liveness / presence states:
+// 0=ACTIVE, 1=STALE, 2=ABSENT, 3=UNKNOWN
+
+// Capability provenance classes:
+// 0=WorkerObserved (trusted for admission)
+// 1=OperatorAsserted (trusted for admission)
+// 2=ConsumerDeclared (NEVER satisfies admission)
+// 3=Unknown (NEVER satisfies admission)
+
+// Capability bitflags (authoritative, never inferred from machine names):
+// bit 0 (1):    os.linux
+// bit 1 (2):    os.freebsd
+// bit 2 (4):    os.windows
+// bit 3 (8):    arch.x86_64
+// bit 4 (16):   arch.arm64
+// bit 5 (32):   arch.riscv64
+// bit 6 (64):   execution.native
+// bit 7 (128):  execution.emulated
+// bit 8 (256):  runtime.mncs_vm (direct MNCSVM01 bytecode execution, no host C compiler needed)
+// bit 9 (512):  accelerator.cuda
+// bit 10 (1024): kernel.ebpf
+// bit 11 (2048): libc.musl
+// bit 12 (4096): constrained.memory
+
+record WorkerWindow {
+    day_in: bool,
+    begin_min: u64,
+    finish_min: u64
+}
+
+record WorkerResources {
+    mem_avail_mib: u64,
+    storage_avail_mib: u64,
+    active_slots: u64,
+    concurrency_limit: u64,
+    resource_constrained: bool
+}
+
+record WorkerRecord {
+    worker_id_hex: [byte; 32],
+    membership_id_hex: [byte; 32],
+    profile_kind: u64,
+    mgmt_state: u64,
+    cert_failed: bool,
+    presence: u64,
+    lease_expires_at: u64,
+    obs_captured_at: u64,
+    obs_max_age_secs: u64,
+    provenance_class: u64,
+    obs_unknown_or_malformed: bool,
+    cap_bits: u64,
+    resources: WorkerResources,
+    window: WorkerWindow
+}
+
+record WorkerIdentityPair {
+    worker_id_hex: [byte; 32],
+    membership_id_hex: [byte; 32]
+}
+
+fn derive_worker_identity(seed: [byte; up_to 1024]) -> (result: WorkerIdentityPair) {
+    let digest: [byte; 32] = sha256.digest_standard(seed);
+    let wid: [byte; 32] = hex.encode_fingerprint_32(digest);
+
+    iterate i up_to 16 carrying mid: [byte; 32] = [0; 32] {
+        let b: u64 = digest[16 +% i] as u64;
+        let m1: [byte; 32] = replace(mid, i *% 2, hex.encode_nibble((b >> 4) & 15));
+        next mid = replace(m1, (i *% 2) +% 1, hex.encode_nibble(b & 15));
+    }
+    return WorkerIdentityPair {
+        worker_id_hex: wid,
+        membership_id_hex: mid
+    };
+}
+
+// Enrollment authorization status lattice:
+// Revoked(3) > Expired(2) > Consumed(1) > Active(0)
+fn authorization_status(
+    has_revoked: bool,
+    has_expired_event: bool,
+    expired_by_time: bool,
+    has_consumed: bool
+) -> (result: u64) {
+    if has_revoked { return 3; }
+    if has_expired_event || expired_by_time { return 2; }
+    if has_consumed { return 1; }
+    return 0;
+}
+
+// Enrollment request status:
+// decision_present => decision_code (1=Approved, 2=Denied, 3=Expired)
+// else if auth_status is Expired(2) or Revoked(3) => Expired(3)
+// else => Pending(0)
+fn request_status(
+    decision_present: bool,
+    decision_code: u64,
+    auth_status: u64
+) -> (result: u64) {
+    if decision_present { return decision_code; }
+    if auth_status == 2 || auth_status == 3 { return 3; }
+    return 0;
+}
+
+// Strict management-state transition table (no reflexive arm; READY gated by !cert_failed).
+// 0=READY, 1=BUSY, 2=DRAINING, 3=MAINTENANCE, 4=VERIFYING, 5=DEGRADED, 6=QUARANTINED
+fn management_transition_allowed(from_state: u64, to_state: u64, cert_failed: bool) -> (result: bool) {
+    if from_state == to_state { return false; }
+    if to_state == 0 && cert_failed { return false; }
+    // From READY(0): BUSY(1), DRAINING(2), MAINTENANCE(3), VERIFYING(4), DEGRADED(5), QUARANTINED(6)
+    if from_state == 0 { return to_state >= 1 && to_state <= 6; }
+    // From BUSY(1): READY(0), DRAINING(2), DEGRADED(5), QUARANTINED(6)
+    if from_state == 1 { return to_state == 0 || to_state == 2 || to_state == 5 || to_state == 6; }
+    // From DRAINING(2): READY(0), MAINTENANCE(3), VERIFYING(4), DEGRADED(5), QUARANTINED(6)
+    if from_state == 2 { return to_state == 0 || to_state == 3 || to_state == 4 || to_state == 5 || to_state == 6; }
+    // From MAINTENANCE(3): VERIFYING(4), DEGRADED(5), QUARANTINED(6)
+    if from_state == 3 { return to_state == 4 || to_state == 5 || to_state == 6; }
+    // From VERIFYING(4): READY(0), MAINTENANCE(3), DEGRADED(5), QUARANTINED(6)
+    if from_state == 4 { return to_state == 0 || to_state == 3 || to_state == 5 || to_state == 6; }
+    // From DEGRADED(5): MAINTENANCE(3), VERIFYING(4), QUARANTINED(6)
+    if from_state == 5 { return to_state == 3 || to_state == 4 || to_state == 6; }
+    // From QUARANTINED(6): MAINTENANCE(3), VERIFYING(4)
+    if from_state == 6 { return to_state == 3 || to_state == 4; }
+    return false;
+}
+
+// Ordinary work is admitted only in READY(0) or BUSY(1) (with available slot).
+fn management_allows_work(mgmt_state: u64, cert_failed: bool) -> (result: bool) {
+    if cert_failed { return false; }
+    return mgmt_state == 0 || mgmt_state == 1;
+}
+
+// Availability window: empty window (begin == finish) is always open;
+// inverted window (begin > finish) wraps midnight.
+fn window_contains(begin_min: u64, finish_min: u64, now_min: u64) -> (result: bool) {
+    if begin_min == finish_min { return true; }
+    if begin_min < finish_min {
+        return now_min >= begin_min && now_min < finish_min;
+    }
+    return now_min >= begin_min || now_min < finish_min;
+}
+
+fn window_open(day_in: bool, begin_min: u64, finish_min: u64, now_min: u64) -> (result: bool) {
+    if !day_in { return false; }
+    return window_contains(begin_min, finish_min, now_min);
+}
+
+// Liveness & capability observation freshness checks (never convert stale/unknown to active).
+fn worker_is_live(presence: u64, now_ts: u64, lease_expires_at: u64) -> (result: bool) {
+    if presence != 0 { return false; }
+    return now_ts <= lease_expires_at;
+}
+
+fn observation_is_fresh(obs_captured_at: u64, now_ts: u64, max_age_secs: u64) -> (result: bool) {
+    if obs_captured_at > now_ts { return false; }
+    return (now_ts -% obs_captured_at) <= max_age_secs;
+}
+
+fn provenance_is_trusted(provenance_class: u64) -> (result: bool) {
+    return provenance_class == 0 || provenance_class == 1;
+}
+
+// Differentiated worker capability profiles grounded in `mncs.platform.contract.v1`.
+// profile_kind:
+// 1=Fedora x86_64, 2=Alpine x86_64, 3=RPi Zero 2 W ARM64,
+// 4=FreeBSD x86_64, 5=Windows x86_64 + CUDA GPU, 6=RISC-V64 SBC, 7=ESP32-S3
+fn profile_cap_bits(profile_kind: u64) -> (result: u64) {
+    // 1: Fedora x86_64: os.linux(1) | arch.x86_64(8) | execution.native(64) | runtime.mncs_vm(256) | kernel.ebpf(1024) = 1353
+    if profile_kind == 1 { return 1353; }
+    // 2: Alpine x86_64: os.linux(1) | arch.x86_64(8) | execution.native(64) | runtime.mncs_vm(256) | kernel.ebpf(1024) | libc.musl(2048) = 3401
+    if profile_kind == 2 { return 3401; }
+    // 3: RPi Zero 2 W ARM64: os.linux(1) | arch.arm64(16) | execution.native(64) | runtime.mncs_vm(256) | constrained.memory(4096) = 4433
+    if profile_kind == 3 { return 4433; }
+    // 4: FreeBSD x86_64: os.freebsd(2) | arch.x86_64(8) | execution.native(64) | runtime.mncs_vm(256) = 330
+    if profile_kind == 4 { return 330; }
+    // 5: Windows x86_64 + CUDA: os.windows(4) | arch.x86_64(8) | execution.native(64) | runtime.mncs_vm(256) | accelerator.cuda(512) = 844
+    if profile_kind == 5 { return 844; }
+    // 6: RISC-V64 SBC: os.linux(1) | arch.riscv64(32) | execution.native(64) | runtime.mncs_vm(256) | constrained.memory(4096) = 4449
+    if profile_kind == 6 { return 4449; }
+    // 7: ESP32-S3: execution.native(64) | runtime.mncs_vm(256) | constrained.memory(4096) = 4416
+    return 4416;
+}
+
+fn platform_profile_for_worker(profile_kind: u64) -> (result: plat_contract.TargetProfile) {
+    return select(
+        profile_kind == 1, plat_contract.profile_fedora_x86_64(),
+        select(profile_kind == 2, plat_contract.profile_alpine_x86_64(),
+            select(profile_kind == 3, plat_contract.profile_alpine_rpi_zero2w(),
+                select(profile_kind == 4, plat_contract.profile_freebsd_worker04(),
+                    select(profile_kind == 5, plat_contract.profile_windows_gpu(1),
+                        select(profile_kind == 6, plat_contract.profile_riscv64_sbc(),
+                            plat_contract.profile_esp32_s3())))))
+    );
+}
+
+fn make_worker(
+    seed: [byte; up_to 1024],
+    profile_kind: u64,
+    now_ts: u64,
+    mem_avail_mib: u64,
+    storage_avail_mib: u64,
+    concurrency_limit: u64,
+    resource_constrained: bool
+) -> (result: WorkerRecord) {
+    let ids: WorkerIdentityPair = derive_worker_identity(seed);
+    return WorkerRecord {
+        worker_id_hex: ids.worker_id_hex,
+        membership_id_hex: ids.membership_id_hex,
+        profile_kind: profile_kind,
+        mgmt_state: 0,
+        cert_failed: false,
+        presence: 0,
+        lease_expires_at: now_ts +% 300,
+        obs_captured_at: now_ts,
+        obs_max_age_secs: 600,
+        provenance_class: 0,
+        obs_unknown_or_malformed: false,
+        cap_bits: profile_cap_bits(profile_kind),
+        resources: WorkerResources {
+            mem_avail_mib: mem_avail_mib,
+            storage_avail_mib: storage_avail_mib,
+            active_slots: 0,
+            concurrency_limit: concurrency_limit,
+            resource_constrained: resource_constrained
+        },
+        window: WorkerWindow {
+            day_in: true,
+            begin_min: 0,
+            finish_min: 0
+        }
+    };
+}

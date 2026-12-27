@@ -1,0 +1,59 @@
+mncs 0.19;
+
+module mncs.fabric.tests.lifecycle_recovery;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.lifecycle.v1 as fl;
+
+test lifecycle_retry_and_receipts() -> (result: TestResult) {
+    let ok_term: bool = fl.is_terminal(4) && fl.is_terminal(5) && fl.is_terminal(6) && fl.is_terminal(7)
+        && !fl.is_terminal(0) && !fl.is_terminal(3) && !fl.is_terminal(8);
+
+    let ok_hold: bool = fl.dispatch_hold_reason(false, true, false) == 3
+        && fl.dispatch_hold_reason(true, true, false) == 1
+        && fl.dispatch_hold_reason(true, false, false) == 2
+        && fl.dispatch_hold_reason(true, false, true) == 0;
+
+    let r_ok: fl.RetryDecision = fl.evaluate_retry(5, true, 2, 5, true, 100, 2000);
+    let r_nonid: fl.RetryDecision = fl.evaluate_retry(5, false, 0, 5, true, 100, 2000);
+    let r_lim: fl.RetryDecision = fl.evaluate_retry(5, true, 5, 5, true, 100, 2000);
+    let r_rev: fl.RetryDecision = fl.evaluate_retry(5, true, 0, 5, false, 100, 2000);
+
+    let ok_retry: bool = r_ok.allow_retry && r_ok.next_attempt == 3 && r_ok.backoff_ms == 400
+        && !r_nonid.allow_retry && r_nonid.reason_code == 1
+        && !r_lim.allow_retry && r_lim.reason_code == 2
+        && !r_rev.allow_retry && r_rev.reason_code == 4;
+
+    let wid: [byte; 32] = [65; 32];
+    let dig: [byte; 64] = [66; 64];
+    let dig_bad: [byte; 64] = [67; 64];
+
+    let rcpt_ok: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        2, 2, wid, wid, dig, dig, false, false, false, 2, 0, 0, 2400, 12
+    );
+    let rcpt_disc: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        2, 2, wid, wid, dig, dig, true, false, false, 2, 0, 0, 0, 500
+    );
+    let rcpt_stale: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        2, 1, wid, wid, dig, dig, false, false, false, 2, 0, 0, 2400, 12
+    );
+    let rcpt_dig: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        2, 2, wid, wid, dig, dig_bad, false, false, false, 2, 0, 0, 2400, 12
+    );
+    let rcpt_emu: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        2, 2, wid, wid, dig, dig, false, false, false, 2, 2, 0, 3000, 45
+    );
+
+    let ok_rcpt: bool = rcpt_ok.accepted && rcpt_ok.final_state == 4 && !rcpt_ok.is_emulated
+        && !rcpt_disc.accepted && rcpt_disc.validation_code == 5 && rcpt_disc.final_state == 8
+        && !rcpt_stale.accepted && rcpt_stale.validation_code == 1
+        && !rcpt_dig.accepted && rcpt_dig.validation_code == 3
+        && rcpt_emu.accepted && rcpt_emu.is_emulated;
+
+    return from_assertion(equals_bool(
+        true,
+        ok_term && ok_hold && ok_retry && ok_rcpt,
+        60301
+    ));
+}
