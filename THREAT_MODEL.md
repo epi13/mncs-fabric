@@ -487,3 +487,21 @@ the service account or restoring a stale database. Back up the WAL with the
 database using SQLite backup. Bundle archive digests are checked on upload.
 Workers must verify logical bundle contents before running them. Treat
 worker reports as authenticated claims, not independent verification.
+
+### Online authority and fleet operations
+
+An operator may issue a bounded, single-use enrollment token over the admin
+socket. The database retains its digest. Approval binds an explicit worker
+identity to a canonical PEM public key. The Linux provider accepts that key
+only after CA verification and a live proof of possession in mutual TLS.
+The existing certificate pins take precedence. Revocation blocks new frames
+and survives restart. Enrollment never issues a private key or signs a CSR.
+
+The scheduler converts UTC instants using the policy's named timezone.
+A scheduling decision records an assignment, not proof of execution.
+Replica slots are admitted together. Each effect has its own reservation,
+request identity and receipt. An interrupted dispatch remains uncertain.
+A rollout snapshots local operator actions and sends them one worker at a
+time. Socket callers cannot provide arbitrary package commands. A missing
+maintenance acknowledgement stops the stage. Successful certification
+and a fresh READY reply are required before advancing past a canary.

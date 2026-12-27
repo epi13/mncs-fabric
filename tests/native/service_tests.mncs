@@ -25,3 +25,23 @@ test authority_and_freshness_are_required() -> (result: TestResult) {
         && svc.transition(3, 0, 1, 1, 0, 300) == 1;
     return from_assertion(equals_bool(true, ok, 80106));
 }
+
+test replica_and_enrollment_admission() -> (result: TestResult) {
+    let ok: bool = svc.transition(9, 6, 5, 1, 0, 0) == 0
+        && svc.transition(9, 6, 6, 1, 0, 0) == 1
+        && svc.transition(9, 65, 80, 1, 0, 0) == 0
+        && svc.transition(10, 1, 1, 1, 5, 10) == 0
+        && svc.transition(10, 0, 1, 1, 10, 10) == 0
+        && svc.transition(1, 1, 25, 1, 0, 10) == 0
+        && svc.transition(1, 1, 33, 1, 0, 10) == 0;
+    return from_assertion(equals_bool(true, ok, 80107));
+}
+
+test window_and_canary_gates() -> (result: TestResult) {
+    let ok: bool = svc.transition(11, 1380, 120, 1, 119, 0) == 1
+        && svc.transition(11, 1380, 120, 1, 120, 0) == 0
+        && svc.transition(12, 0, 0, 1, 0, 1) == 0
+        && svc.transition(12, 1, 0, 1, 1, 1) == 0
+        && svc.transition(12, 1, 0, 1, 0, 1) == 1;
+    return from_assertion(equals_bool(true, ok, 80108));
+}

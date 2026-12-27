@@ -74,11 +74,18 @@ CREATE TEMP VIEW fleet AS SELECT id, fresh,
 CREATE TEMP VIEW summary AS SELECT json_object('outcome','PASS','controller_id',controller,
  'workers',json((SELECT json_group_array(json(row) ORDER BY id) FROM fleet)),
  'worker_count',(SELECT count(*) FROM fleet),'service','native-mncs','fleet_authority','persistent-controller') body FROM clock;
-CREATE TEMP VIEW work AS SELECT *,json_object('work_id',id,'worker_id',worker,
+CREATE TABLE IF NOT EXISTS replicas(child TEXT PRIMARY KEY REFERENCES jobs(id), parent TEXT NOT NULL, ordinal INTEGER NOT NULL, UNIQUE(parent,ordinal));
+CREATE TEMP TABLE chosen(worker TEXT PRIMARY KEY, ordinal INTEGER);
+CREATE TEMP VIEW grouped AS SELECT coalesce(r.parent,j.id) id,j.created,
+ CASE WHEN min(j.phase)<6 THEN min(j.phase) ELSE max(j.phase) END phase,
+ max(j.reason) reason, CASE WHEN min(j.phase)=6 AND max(j.phase)=6 THEN
+ json_object('results',json_group_array(json(j.result->'$.results[0]') ORDER BY r.ordinal)) END result
+ FROM jobs j LEFT JOIN replicas r ON j.id=r.child GROUP BY coalesce(r.parent,j.id);
+CREATE TEMP VIEW work AS SELECT *, json_object('work_id',id,'worker_id',worker,
  'job_id',args->>'$.plan.job_id','result_available',json(CASE WHEN result IS NULL THEN 'false' ELSE 'true' END),
  'persistent',json('true'),'attempt',1,'submitted_at',strftime('%Y-%m-%dT%H:%M:%SZ',created,'unixepoch'),
  'state',CASE phase WHEN 6 THEN 'COMPLETED' WHEN 7 THEN 'FAILED' WHEN 8 THEN 'FAILED'
- WHEN 1 THEN 'QUEUED' WHEN 4 THEN 'QUEUED' ELSE 'RUNNING' END,'reason',reason,'result',json(result)) public FROM jobs;
+ WHEN 1 THEN 'QUEUED' WHEN 4 THEN 'QUEUED' ELSE 'RUNNING' END,'reason',reason,'result',json(result)) public FROM (SELECT g.*,j.origin,j.dedup,j.binding,j.worker,j.args FROM grouped g JOIN jobs j ON j.id=g.id);
 CREATE TEMP TRIGGER boot AFTER INSERT ON input WHEN NEW.kind=0 BEGIN
  INSERT OR IGNORE INTO identity VALUES(NEW.b->>'controller',1);
  SELECT CASE WHEN (SELECT count(*) FROM identity)<>1 OR (SELECT revision FROM identity)<>1
@@ -91,6 +98,11 @@ CREATE TEMP TRIGGER boot AFTER INSERT ON input WHEN NEW.kind=0 BEGIN
  WHERE nodes.member=excluded.member;
  SELECT CASE WHEN (SELECT count(*) FROM nodes WHERE enabled)<>json_array_length(NEW.b,'$.workers')
  THEN RAISE(ABORT,'ambiguous membership') END;
+ UPDATE nodes SET enabled=1 WHERE id IN (SELECT worker FROM joins WHERE decision->>'decision'='APPROVED');
+ INSERT INTO desired SELECT value->>'name',value->'rollout' FROM json_each(NEW.b,'$.workers') WHERE json_type(value,'$.rollout')='object';
+ UPDATE stages SET phase='FAIL',command=NULL WHERE command IS NOT NULL AND phase='APPLY';
+ UPDATE stages SET command=NULL WHERE command IS NOT NULL;
+ INSERT INTO scheduler(singleton,policy) VALUES(1,coalesce(NEW.b->>'availability_policy','{"schema_version":"mncs-fabric.availability-policy.v0.1","timezone":"UTC","paused":false,"workers":{},"source":"none"}')) ON CONFLICT(singleton) DO UPDATE SET policy=excluded.policy;
  UPDATE jobs SET phase=CASE WHEN phase=4 AND upload IS NULL AND expires>=unixepoch() THEN 4 ELSE step6(6,phase,0,1,max(0,unixepoch()-created),expires-created) END,command=NULL,seq=0,
  reason=CASE WHEN phase=5 THEN 'UNKNOWN: interrupted after dispatch; manual reconciliation required'
  WHEN expires<unixepoch() THEN 'expired before recovery' END WHERE phase<=5;
@@ -105,7 +117,23 @@ CREATE TEMP VIEW routing AS SELECT *,step6(1,kind,CASE op
  WHEN 'execution.submit' THEN 8 WHEN 'execution.dispatch' THEN 9
  WHEN 'execution.status' THEN 10 WHEN 'execution.result' THEN 11
  WHEN 'execution.list' THEN 12
- WHEN 'worker.drain' THEN 16 WHEN 'worker.resume' THEN 17 WHEN 'worker.quarantine' THEN 18 WHEN 'worker.revoke' THEN 15 ELSE 0 END,
+ WHEN 'worker.drain' THEN 16 WHEN 'worker.resume' THEN 17 WHEN 'worker.quarantine' THEN 18 WHEN 'worker.revoke' THEN 15
+ WHEN 'schedule.enqueue' THEN 19
+ WHEN 'schedule.list' THEN 20
+ WHEN 'schedule.tick' THEN 21
+ WHEN 'schedule.pause' THEN 22
+ WHEN 'schedule.resume' THEN 23
+ WHEN 'schedule.policy' THEN 24
+ WHEN 'enrollment.create' THEN 25
+ WHEN 'enrollment.list' THEN 26
+ WHEN 'enrollment.submit' THEN 27
+ WHEN 'enrollment.pending' THEN 28
+ WHEN 'enrollment.inspect' THEN 29
+ WHEN 'enrollment.approve' THEN 30
+ WHEN 'enrollment.deny' THEN 31
+ WHEN 'enrollment.expire' THEN 32
+ WHEN 'fleet.rollout' THEN 33
+ ELSE 0 END,
  b->>'schema_version'='mncs-fabric.service-request.v0.1' AND json_type(b,'$.arguments')='object'
  AND length(CAST(a AS BLOB))<=65536 AND (SELECT count(*) FROM json_each(a))<=32
  AND (SELECT count(*) FROM json_each(b))=7 AND length(client) BETWEEN 1 AND 128
@@ -122,18 +150,104 @@ CREATE TEMP VIEW upload_req AS SELECT *,a->>'transfer_id' uid,a->>'bundle_identi
 CREATE TEMP VIEW submission AS SELECT *,a->'plan' plan,a->'manifest' manifest,
  a->>'worker_id' target,coalesce(a->>'idempotency_key',a->>'request_id',rid) token,
  digest(canon(json_remove(a,'$.idempotency_key'))) binding,
- a->'execution_bundle_reference' ref FROM local;
-CREATE TEMP VIEW eligible AS SELECT f.id FROM fleet f,submission s
+ a->>'placement' placement,coalesce(a->>'replicas',1) copies,a->'execution_bundle_reference' ref FROM local;
+CREATE TEMP VIEW eligible AS SELECT f.id FROM fleet f JOIN nodes nd ON nd.id=f.id,submission s
  WHERE (s.target IS NULL OR s.target=f.id) AND step6(3,
- EXISTS(SELECT 1 FROM jobs j WHERE j.worker=f.id AND j.phase<=5),
+ (EXISTS(SELECT 1 FROM jobs j WHERE j.worker=f.id AND j.phase<=5) OR EXISTS(SELECT 1 FROM head WHERE worker=f.id)),
  NOT EXISTS(SELECT 1 FROM json_each(s.plan,'$.required_capabilities') c
  WHERE c.value NOT IN (SELECT value FROM json_each(f.row,'$.capabilities'))),f.fresh,0,1)=1
+ AND (s.placement IS NULL OR (
+ s.placement->>'schema_version'='mncs-fabric.execution-placement-request.v0.1'
+ AND s.placement->>'resource_max_age_seconds' BETWEEN 0 AND 86400
+ AND s.placement->>'placement_request_identity'=digest(canon(json_remove(s.placement,'$.placement_request_identity')))
+ AND NOT EXISTS(SELECT 1 FROM json_each(s.placement,'$.required_capabilities') c WHERE c.value NOT IN (SELECT value FROM json_each(f.row,'$.capabilities')))
+ AND unixepoch()-unixepoch(nd.description->>'$.resource_snapshot.captured_at') BETWEEN -30 AND s.placement->>'resource_max_age_seconds'
+ AND coalesce(nd.description->>'$.resource_snapshot.host_memory_available_bytes',0)>=coalesce(s.placement->>'minimum_host_memory_bytes',0)
+ AND ((s.placement->>'execution_device'<>'accelerator' AND s.placement->>'offload'<>'sequential-cpu') OR EXISTS(SELECT 1 FROM json_each(nd.description,'$.resource_snapshot.accelerators') acc
+ WHERE s.placement->>'accelerator_backend' IS NULL OR acc.value->>'backend'=s.placement->>'accelerator_backend'))))
+ AND (s.a->>'$.runtime_observation.worker_identity' IS NULL OR s.a->>'$.runtime_observation.worker_identity'=f.id)
+ AND (s.a->>'$.runtime_capability_observation.worker_identity' IS NULL OR s.a->>'$.runtime_capability_observation.worker_identity'=f.id)
  ORDER BY f.id;
 CREATE TEMP VIEW response AS SELECT json_object('schema_version','mncs-fabric.service-response.v0.1',
  'controller_id',controller,'request_id',rid,'served_at',stamp,
  'disposition',CASE WHEN err IS NULL THEN 'PASS' ELSE 'FAIL' END,
  'payload',json(coalesce(answer.payload,'{}')),'error',json(CASE WHEN err IS NOT NULL THEN json_object('message',err) END)) value
  FROM local,clock,answer;
+-- Enrollment grants are one-use. Token plaintext stays in temporary memory.
+CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, doc TEXT NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS joins(id TEXT PRIMARY KEY, grant_id TEXT UNIQUE REFERENCES grants(id),
+ worker TEXT NOT NULL, pem TEXT NOT NULL, doc TEXT NOT NULL, decision TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS one_approved_key ON joins(pem) WHERE decision->>'decision'='APPROVED';
+CREATE TEMP TABLE issue(secret TEXT,doc TEXT);
+CREATE TEMP VIEW permits AS SELECT g.id, json_set(json_remove(g.doc,'$.event','$.token_digest'),
+ '$.authorization_id',g.id,'$.status',CASE WHEN g.expires<=unixepoch('subsec') THEN 'EXPIRED' WHEN j.id IS NOT NULL THEN 'CONSUMED' ELSE 'ACTIVE' END) item FROM grants g LEFT JOIN joins j ON j.grant_id=g.id;
+CREATE TEMP VIEW requests AS SELECT j.*,g.expires,json_set(j.doc,'$.status',
+ coalesce(j.decision->>'decision',CASE WHEN g.expires<=unixepoch('subsec') THEN 'EXPIRED' ELSE 'PENDING' END)) item
+ FROM joins j JOIN grants g ON g.id=j.grant_id;
+CREATE TEMP TRIGGER authorize_key AFTER INSERT ON input WHEN NEW.kind=10 BEGIN
+ INSERT INTO output SELECT json_object('name',worker),0 FROM joins JOIN nodes ON nodes.id=worker
+ WHERE decision->>'decision'='APPROVED' AND enabled AND NOT revoked AND pem=json_extract(NEW.b,'$');
+END;
+CREATE TEMP VIEW incoming AS SELECT a->'request' doc,a->>'token' secret,a->>'$.request.worker_identity' worker,
+ a->>'$.request.public_key_pem' pem FROM local WHERE route=27;
+CREATE TEMP VIEW choices AS SELECT j.id, json_object('schema_version','mncs-fabric.enrollment-decision.v0.1',
+ 'request_id',j.id,'worker_id',j.worker,'decision',CASE route WHEN 30 THEN 'APPROVED' WHEN 31 THEN 'DENIED' ELSE 'EXPIRED' END,
+ 'public_key_identity',digest(j.pem),'decided_at',stamp,'reason',CASE route WHEN 31 THEN coalesce(a->>'reason','operator denied enrollment')
+ WHEN 32 THEN 'enrollment authorization expired' END,'event','decision') doc
+ FROM requests j,local,clock WHERE route BETWEEN 30 AND 32 AND j.id=a->>'request_id' AND j.decision IS NULL
+ AND (route<>30 OR coalesce(a->>'worker_id',j.worker)=j.worker)
+ AND ((route=32 AND expires<=unixepoch('subsec')) OR (route<>32 AND expires>unixepoch('subsec')));
+CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY,doc TEXT NOT NULL,assigned TEXT,at INTEGER);
+CREATE TABLE IF NOT EXISTS scheduler(singleton INTEGER PRIMARY KEY CHECK(singleton=1),paused INTEGER DEFAULT 0,policy TEXT);
+CREATE TEMP TABLE picks(id TEXT PRIMARY KEY,worker TEXT);
+CREATE TEMP VIEW tick AS SELECT coalesce(a->>'policy',policy) rules,coalesce(a->>'now',stamp) moment
+ FROM local,scheduler,clock WHERE route=21 AND NOT paused;
+CREATE TEMP VIEW windows AS SELECT spec.key worker,spec.value spec,w.value win,
+ local_minute(coalesce(rules->>'timezone','UTC'),unixepoch(moment)) minute
+ FROM tick,json_each(rules,'$.workers') spec,json_each(spec.value,'$.windows') w
+ WHERE rules->>'schema_version'='mncs-fabric.availability-policy.v0.1'
+ AND NOT coalesce(rules->>'paused',0) AND NOT coalesce(spec.value->>'paused',0);
+CREATE TEMP VIEW candidates AS SELECT q.id,f.id worker FROM queue q JOIN windows w JOIN fleet f ON f.id=w.worker
+ WHERE q.assigned IS NULL AND f.fresh AND coalesce(q.doc->>'required_worker_id',f.id)=f.id
+ AND NOT EXISTS(SELECT 1 FROM jobs WHERE worker=f.id AND phase<=5) AND NOT EXISTS(SELECT 1 FROM head WHERE worker=f.id)
+ AND NOT EXISTS(SELECT 1 FROM json_each(q.doc,'$.required_capabilities') cap WHERE cap.value NOT IN (SELECT value FROM json_each(f.row,'$.capabilities')))
+ AND (coalesce(json_array_length(spec,'$.allowed_workload_classes'),0)=0 OR q.doc->>'workload_class' IN (SELECT value FROM json_each(spec,'$.allowed_workload_classes')))
+ AND substr('montuewedthufrisatsun',1+3*(minute/1440),3) IN (SELECT value FROM json_each(win,'$.days'))
+ AND win->>'start' GLOB '[0-2][0-9]:[0-5][0-9]' AND win->>'start'<'24:00'
+ AND win->>'end' GLOB '[0-2][0-9]:[0-5][0-9]' AND win->>'end'<'24:00'
+ AND step6(11,CAST(strftime('%H',win->>'start') AS INTEGER)*60+CAST(strftime('%M',win->>'start') AS INTEGER),
+ CAST(strftime('%H',win->>'end') AS INTEGER)*60+CAST(strftime('%M',win->>'end') AS INTEGER),1,minute%1440,0)=1;
+-- Rollouts snapshot operator-provisioned actions. Socket callers cannot inject commands.
+CREATE TABLE IF NOT EXISTS deployments(id INTEGER PRIMARY KEY,plan TEXT NOT NULL,active INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS single_rollout ON deployments(active) WHERE active=1;
+CREATE TABLE IF NOT EXISTS stages(run INTEGER REFERENCES deployments(id),pos INTEGER,worker TEXT,config TEXT,
+ phase TEXT,command TEXT,deadline INTEGER,generation INTEGER,cert TEXT,restart INTEGER DEFAULT 0,PRIMARY KEY(run,pos));
+CREATE TEMP TABLE targets(pos INTEGER PRIMARY KEY,worker TEXT,config TEXT);
+CREATE TEMP TABLE desired(worker TEXT PRIMARY KEY,config TEXT);
+CREATE TEMP TABLE current_run(id INTEGER);
+CREATE TEMP VIEW head AS SELECT s.*,d.plan FROM stages s JOIN deployments d ON s.run=d.id
+ WHERE d.active AND s.phase NOT IN ('PASS','FAIL') ORDER BY s.pos LIMIT 1;
+CREATE TEMP VIEW report AS SELECT id,json_set(plan,'$.rollout_identity',digest(canon(plan))) body FROM deployments;
+CREATE TEMP TRIGGER advance AFTER UPDATE OF phase ON stages WHEN NEW.phase IN ('FAIL','PASS') AND NEW.phase<>OLD.phase BEGIN
+ UPDATE deployments SET plan=json_insert(plan,'$.results[#]',json_object('worker_id',NEW.worker,
+ 'role',CASE WHEN NEW.pos<=plan->>'canary_count' THEN 'canary' ELSE 'remainder' END,
+ 'succeeded',json(CASE NEW.phase WHEN 'PASS' THEN 'true' ELSE 'false' END),
+ 'failed',json(CASE NEW.phase WHEN 'FAIL' THEN 'true' ELSE 'false' END),
+ 'management_state',CASE NEW.phase WHEN 'PASS' THEN 'READY' ELSE 'UNKNOWN' END,
+ 'certification_identity',NEW.cert,'phase',OLD.phase,'diagnostic',CASE WHEN NEW.phase='FAIL' THEN
+ coalesce((SELECT substr(detail,1,128) FROM stage_log WHERE run=NEW.run AND pos=NEW.pos AND phase=OLD.phase ORDER BY rowid DESC LIMIT 1),'NO_VERIFIED_REPLY') END,'restart_required',json(CASE NEW.restart WHEN 1 THEN 'true' ELSE 'false' END)))
+ WHERE id=NEW.run;
+ UPDATE deployments SET active=0,plan=json_set(plan,'$.state','STOPPED','$.canary_status',
+ CASE WHEN NEW.pos<=plan->>'canary_count' THEN 'CANARY_FAILED' ELSE 'ROLLOUT_STOPPED' END)
+ WHERE id=NEW.run AND step6(12,NEW.pos-1,NEW.phase='PASS',1,plan->>'stop_on_failure',plan->>'canary_count')=0;
+ UPDATE deployments SET plan=json_set(plan,'$.canary_status','CANARY_SUCCEEDED')
+ WHERE id=NEW.run AND active AND NEW.pos=plan->>'canary_count';
+ UPDATE deployments SET active=0,plan=json_set(plan,'$.state',CASE WHEN EXISTS(SELECT 1 FROM stages WHERE run=NEW.run AND phase='FAIL') THEN 'FAILED' ELSE 'COMPLETED' END)
+ WHERE id=NEW.run AND active AND NOT EXISTS(SELECT 1 FROM head);
+END;
+CREATE TABLE IF NOT EXISTS stage_log(run INTEGER,pos INTEGER,phase TEXT,at INTEGER,outcome TEXT,detail TEXT);
+CREATE TEMP TABLE ack AS SELECT run,pos,phase,config,command FROM stages LIMIT 0;
+
 CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) BEGIN
  DELETE FROM local; DELETE FROM answer;
  INSERT INTO local SELECT * FROM routing;
@@ -143,6 +257,86 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  UPDATE jobs SET phase=CASE WHEN phase=5 THEN 7 ELSE 8 END,command=NULL,
  reason=CASE WHEN phase=5 THEN 'UNKNOWN: execution deadline elapsed' ELSE 'expired in queue' END
  WHERE phase<=5 AND expires<unixepoch();
+ DELETE FROM issue;
+ INSERT INTO issue(secret) SELECT random_token() FROM local WHERE route=25 AND (a->>'expected_worker_identity' IS NULL OR (length(a->>'expected_worker_identity') BETWEEN 1 AND 128 AND a->>'expected_worker_identity' NOT GLOB '*[^A-Za-z0-9._:-]*')) AND coalesce(a->>'ttl_seconds',600) BETWEEN 1 AND 604800
+ AND coalesce(json_type(a,'$.metadata'),'object') IN ('null','object')
+ AND NOT EXISTS(SELECT 1 FROM json_each(a,'$.metadata') WHERE type<>'text' OR lower(key) GLOB '*secret*' OR lower(key) GLOB '*token*' OR lower(key) GLOB '*password*' OR lower(key) GLOB '*private*' OR lower(key) GLOB '*credential*');
+ UPDATE issue SET doc=(SELECT json_object('schema_version','mncs-fabric.enrollment-authorization.v0.1','issued_at',stamp,
+ 'expires_at',strftime('%Y-%m-%dT%H:%M:%fZ','now','+'||coalesce(a->>'ttl_seconds',600)||' seconds'),
+ 'event','created','expected_worker_identity',a->>'expected_worker_identity','metadata',json(coalesce(a->>'metadata','{}')),
+ 'token_digest',digest(secret)) FROM local,clock);
+ INSERT INTO grants SELECT digest(canon(doc)),doc,unixepoch(doc->>'expires_at','subsec') FROM issue;
+ INSERT INTO answer SELECT json_set(item,'$.token',secret),NULL FROM permits JOIN issue ON id=digest(canon(doc));
+ DELETE FROM issue;
+ INSERT INTO answer SELECT json_object('authorizations',json_group_array(json(item))),NULL FROM permits HAVING (SELECT route FROM local)=26;
+ INSERT INTO joins SELECT i.doc->>'request_id',g.id,worker,pem,i.doc,NULL FROM incoming i JOIN grants g ON g.id=i.doc->>'authorization_id'
+ WHERE i.doc->>'schema_version'='mncs-fabric.enrollment-request.v0.1' AND i.doc->>'request_id'=digest(canon(json_remove(i.doc,'$.request_id')))
+ AND i.doc->>'public_key_identity'=digest(pem) AND public_key(pem)=1 AND unixepoch(i.doc->>'requested_at')<=unixepoch()+30
+ AND (SELECT count(*) FROM json_each(i.doc))=11 AND json_type(i.doc,'$.metadata')='object'
+ AND length(i.doc->>'hostname_hint') BETWEEN 1 AND 255 AND length(i.doc->>'architecture') BETWEEN 1 AND 64
+ AND length(i.doc->>'operating_system') BETWEEN 1 AND 64
+ AND NOT EXISTS(SELECT 1 FROM json_each(i.doc,'$.metadata') WHERE type<>'text' OR lower(key) GLOB '*secret*' OR lower(key) GLOB '*token*' OR lower(key) GLOB '*password*' OR lower(key) GLOB '*private*' OR lower(key) GLOB '*credential*')
+ AND length(worker) BETWEEN 1 AND 128 AND worker NOT GLOB '*[^A-Za-z0-9._:-]*' AND worker GLOB '[A-Za-z0-9]*'
+ AND coalesce(g.doc->>'expected_worker_identity',worker)=worker AND NOT EXISTS(SELECT 1 FROM nodes WHERE id=worker) AND instr(worker,char(0))=0
+ AND NOT EXISTS(SELECT 1 FROM joins WHERE joins.pem=i.pem AND decision->>'decision'='APPROVED')
+ AND NOT EXISTS(SELECT 1 FROM requests r WHERE r.item->>'status'='PENDING' AND (r.worker=i.worker OR r.pem=i.pem))
+ AND step6(10,EXISTS(SELECT 1 FROM joins WHERE grant_id=g.id),digest(secret)=g.doc->>'token_digest',1,CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(g.expires*1000 AS INTEGER))=1;
+ INSERT INTO answer SELECT item,NULL FROM requests,local WHERE route=27 AND id=a->>'$.request.request_id' AND changes()=1;
+ INSERT INTO answer SELECT json_object('requests',json_group_array(json(item))),NULL FROM requests WHERE item->>'status'='PENDING' HAVING (SELECT route FROM local)=28;
+ INSERT INTO answer SELECT item,NULL FROM requests,local WHERE route=29 AND id=a->>'request_id';
+ UPDATE joins SET decision=json_set(c.doc,'$.decision_id',digest(canon(c.doc))) FROM choices c WHERE joins.id=c.id;
+ INSERT INTO answer SELECT decision,NULL FROM joins,local WHERE changes()=1 AND route BETWEEN 30 AND 32 AND id=a->>'request_id';
+ INSERT INTO nodes(id,member,enabled,direct) SELECT payload->>'worker_id',payload->>'decision_id',1,0 FROM answer WHERE payload->>'decision'='APPROVED';
+ INSERT OR IGNORE INTO queue(id,doc)
+ SELECT digest(canon(json_object('client_identity',client,'idempotency_key',k))),
+ json_object('schema_version','mncs-fabric.scheduled-work.v0.1','state','QUEUED','client_identity',client,'idempotency_key',k,
+ 'recurrence_identity',a->>'recurrence_identity','workload_class',coalesce(a->>'workload_class','python'),
+ 'required_capabilities',json(coalesce(a->>'required_capabilities','[]')),'required_worker_id',a->>'required_worker_id',
+ 'priority',coalesce(nullif(a->>'priority',0),100),'project',a->>'project','observed_at',stamp,'attempt',1,
+ 'authority','persistent-fabric','commons_authority','none') FROM
+ (SELECT *,coalesce(a->>'idempotency_key',a->>'recurrence_identity') k FROM local WHERE route=19),clock
+ WHERE typeof(k)='text' AND length(k) BETWEEN 1 AND 256 AND coalesce(json_type(a,'$.required_capabilities'),'array')='array'
+ AND NOT EXISTS(SELECT 1 FROM json_each(a,'$.required_capabilities') WHERE type<>'text' OR length(value)=0);
+ INSERT INTO answer SELECT json_set(doc,'$.work_id',id),NULL FROM queue,local WHERE route=19 AND id=digest(canon(json_object('client_identity',client,'idempotency_key',coalesce(a->>'idempotency_key',a->>'recurrence_identity'))));
+ UPDATE scheduler SET paused=(SELECT route=22 FROM local) WHERE (SELECT route FROM local) IN (22,23);
+ INSERT INTO answer SELECT json_object('paused',json(CASE paused WHEN 1 THEN 'true' ELSE 'false' END)),NULL FROM scheduler,local WHERE route IN (22,23);
+ INSERT INTO answer SELECT policy,NULL FROM scheduler,local WHERE route=24;
+ INSERT INTO answer SELECT json_object('paused',json(CASE paused WHEN 1 THEN 'true' ELSE 'false' END),'queued',
+ json((SELECT json_group_array(json_set(doc,'$.work_id',id) ORDER BY doc->>'priority',id) FROM queue WHERE assigned IS NULL)),
+ 'authority','persistent-fabric','commons_authority','none'),NULL FROM scheduler,local WHERE route=20;
+ DELETE FROM picks;
+ INSERT INTO picks SELECT id,min(worker) FROM candidates GROUP BY id;
+ INSERT INTO answer SELECT json_object('paused',json(CASE paused WHEN 1 THEN 'true' ELSE 'false' END),
+ 'dispatched',json((SELECT json_group_array(json_object('work_id',q.id,'worker_id',p.worker) ORDER BY q.doc->>'priority',q.id) FROM picks p JOIN queue q ON q.id=p.id)),
+ 'held',json((SELECT json_group_array(CASE WHEN paused THEN id ELSE json_object('work_id',id,'reason','NO_ELIGIBLE_WORKER') END) FROM queue WHERE assigned IS NULL AND id NOT IN (SELECT id FROM picks)))),NULL FROM local,scheduler WHERE route=21;
+ UPDATE queue SET assigned=p.worker,at=unixepoch(),doc=json_set(doc,'$.state','DISPATCHED','$.worker_id',p.worker) FROM picks p WHERE queue.id=p.id;
+ DELETE FROM targets; DELETE FROM current_run;
+ UPDATE stages SET phase='FAIL',command=NULL WHERE (run,pos) IN
+ (SELECT run,pos FROM head WHERE deadline<unixepoch() OR worker IN (SELECT id FROM nodes WHERE revoked OR NOT enabled));
+ INSERT INTO targets SELECT row_number() OVER (ORDER BY n.id),n.id,coalesce(d.config,'{}')
+ FROM nodes n LEFT JOIN desired d ON d.worker=n.id,local WHERE route=33 AND n.enabled AND NOT n.revoked
+ AND n.id=coalesce(a->>'worker_id',n.id) AND coalesce(a->>'canary_count',1) BETWEEN 1 AND 16
+ AND coalesce(a->>'update_class','A') IN ('A','B','C','D','E');
+ INSERT INTO current_run SELECT id FROM deployments,local WHERE route=33 AND
+ (a->>'resume'=1 OR (a->>'apply'=1 AND active)) ORDER BY id DESC LIMIT 1;
+ INSERT INTO deployments(plan,active) SELECT json_object('schema_version','mncs-fabric.fleet-rollout.v0.1',
+ 'state',CASE WHEN apply THEN 'IN_PROGRESS' ELSE 'PLANNED' END,'canary_count',nc,
+ 'stop_on_failure',json(CASE WHEN coalesce(a->>'stop_on_failure',1) THEN 'true' ELSE 'false' END),
+ 'update_class',coalesce(a->>'update_class','A'),'canaries',json((SELECT json_group_array(worker ORDER BY pos) FROM targets WHERE pos<=nc)),
+ 'remainder',json((SELECT json_group_array(worker ORDER BY pos) FROM targets WHERE pos>nc)),
+ 'results',json_array(),'canary_status','CANARY_PENDING','reason','operator fleet rollout','created_at',stamp,
+ 'claim_boundary','sequential operator-authorized rollout plan; canary success requires post-restart READY'),apply FROM
+ (SELECT a,min(coalesce(a->>'canary_count',1),(SELECT count(*) FROM targets)) nc,coalesce(a->>'apply',0) apply FROM local WHERE route=33),clock
+ WHERE (SELECT count(*) FROM targets) BETWEEN 1 AND 64 AND NOT EXISTS(SELECT 1 FROM current_run) AND a->>'resume' IS NOT 1
+ AND NOT EXISTS(SELECT 1 FROM targets,json_each(config,'$.actions') ac
+ WHERE ac.value->>'update_class' IS NOT coalesce(a->>'update_class','A'))
+ AND apply IN (0,1) AND (NOT apply OR NOT EXISTS(SELECT 1 FROM targets WHERE config->>'update_class' IS NOT NULL AND config->>'update_class'<>coalesce(a->>'update_class','A')));
+ INSERT INTO current_run SELECT last_insert_rowid() WHERE changes()=1;
+ INSERT INTO stages(run,pos,worker,config,phase,deadline) SELECT id,pos,worker,config,
+ CASE WHEN json_array_length(config,'$.actions')>0 THEN 'APPLY' ELSE 'CERTIFY' END,unixepoch()+600*pos
+ FROM targets,current_run WHERE changes()=1 AND (SELECT active FROM deployments WHERE deployments.id=current_run.id);
+ INSERT INTO answer SELECT body,NULL FROM report JOIN current_run USING(id);
+
  INSERT INTO answer SELECT body,NULL FROM summary,local WHERE route IN (1,2,14);
  INSERT INTO answer SELECT row,NULL FROM fleet,local WHERE route=3 AND id=a->>'worker_id';
  INSERT INTO answer SELECT json_object('outcome',CASE WHEN min(fresh) THEN 'PASS' ELSE 'UNKNOWN' END,
@@ -183,20 +377,27 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  AND r.total=uploads.total AND r.block=uploads.block AND r.n=uploads.n)
  AND archive=digest((SELECT group_concat(debase(data),'' ORDER BY seq) FROM parts WHERE upload=id));
  INSERT INTO answer SELECT json_object('status','COMMITTED'),NULL FROM local WHERE route=7 AND changes()=1;
+ DELETE FROM chosen;
+ INSERT INTO chosen SELECT id,row_number() OVER (ORDER BY id) FROM eligible
+ WHERE (SELECT route FROM local) IN (8,9) ORDER BY id LIMIT (SELECT min(64,max(0,CAST(copies AS INTEGER))) FROM submission);
  INSERT INTO jobs(id,origin,dedup,binding,worker,args,upload,phase,created,expires)
- SELECT digest(canon(json_array(client,token))),client,token,binding,(SELECT id FROM eligible LIMIT 1),a,u.id,CASE WHEN u.id IS NULL THEN 4 ELSE 1 END,
- unixepoch(),unixepoch()+120+(plan->>'timeout_seconds') FROM submission s LEFT JOIN uploads u ON
+ SELECT CASE ordinal WHEN 1 THEN digest(canon(json_array(client,token))) ELSE digest(canon(json_array(client,token,ordinal))) END,
+ client,CASE ordinal WHEN 1 THEN token ELSE char(0)||digest(canon(json_array(client,token,ordinal))) END,binding,chosen.worker,a,u.id,CASE WHEN u.id IS NULL THEN 4 ELSE 1 END,
+ unixepoch(),unixepoch()+120+(plan->>'timeout_seconds') FROM submission s CROSS JOIN chosen LEFT JOIN uploads u ON
  u.id=(SELECT id FROM uploads WHERE done AND bundle=s.ref->>'bundle_identity' AND archive=s.ref->>'archive_identity' ORDER BY created DESC LIMIT 1)
- WHERE route IN (8,9) AND (a->>'execution_bundle_reference' IS NULL OR u.id IS NOT NULL)
+ WHERE route IN (8,9) AND typeof(copies)='integer'
+ AND (a->>'execution_bundle_reference' IS NULL OR u.id IS NOT NULL)
  AND NOT EXISTS(SELECT 1 FROM archive h WHERE h.origin=s.client AND h.token=s.token)
  AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.origin=client AND j.dedup=token)
- AND (SELECT id FROM eligible LIMIT 1) IS NOT NULL AND coalesce(a->>'replicas',1)=1
+ AND step6(9,copies,(SELECT count(*) FROM chosen),1,0,0)=1 AND typeof(token)='text' AND length(token) BETWEEN 1 AND 256 AND instr(token,char(0))=0
  AND plan->>'job_identity'=digest(canon(json_remove(plan,'$.job_identity')))
  AND manifest->>'manifest_identity'=digest(canon(json_remove(manifest,'$.manifest_identity')))
  AND plan->>'artifact_manifest_identity'=manifest->>'manifest_identity'
  AND plan->>'timeout_seconds' BETWEEN 1 AND 86400 AND json_type(plan,'$.required_capabilities')='array'
- AND a->>'placement' IS NULL AND a->>'runtime_observation' IS NULL AND a->>'runtime_capability_observation' IS NULL
- AND a->>'challenge' IS NULL AND a->>'consumer_context' IS NULL LIMIT 1;
+;
+ INSERT INTO replicas SELECT j.id,digest(canon(json_array(client,token))),ordinal
+ FROM submission s CROSS JOIN chosen JOIN jobs j ON j.id=CASE ordinal WHEN 1 THEN digest(canon(json_array(client,token))) ELSE digest(canon(json_array(client,token,ordinal))) END
+ WHERE changes()>0 AND s.copies>1;
  INSERT INTO answer SELECT j.public,NULL FROM work j,submission s
  WHERE route=8 AND j.origin=s.client AND j.dedup=s.token AND j.binding=s.binding;
  INSERT INTO output SELECT json_object('rid',s.rid,'job',j.id),1 FROM jobs j,submission s
@@ -210,11 +411,12 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  HAVING (SELECT route FROM local)=12;
  INSERT INTO answer SELECT NULL,'No eligible target, invalid binding or missing work' WHERE NOT EXISTS(SELECT 1 FROM answer) AND NOT EXISTS(SELECT 1 FROM output);
  INSERT INTO output SELECT json_set(value,'$.response_id',digest(canon(value))),0 FROM response;
+ DELETE FROM local; DELETE FROM answer;
 END;
 CREATE TEMP TRIGGER synchronous AFTER INSERT ON input WHEN NEW.kind=9 BEGIN
  DELETE FROM answer; DELETE FROM local;
  INSERT INTO local(rid) VALUES(NEW.b->>'rid');
- INSERT INTO answer SELECT result,reason FROM jobs WHERE id=NEW.b->>'job' AND phase>=6;
+ INSERT INTO answer SELECT result,reason FROM grouped WHERE id=NEW.b->>'job' AND phase>=6;
  INSERT INTO output SELECT json_set(value,'$.response_id',digest(canon(value))),0 FROM response;
  INSERT INTO output SELECT NEW.b,1 WHERE NOT EXISTS(SELECT 1 FROM answer);
 END;
@@ -242,13 +444,19 @@ CREATE TEMP VIEW observation AS SELECT r.description AS doc FROM req r
  AND r.description->>'$.resource_snapshot.worker_identity'=r.peer
  AND r.description->>'description_identity'=digest(canon(json_remove(r.description,'$.description_identity')))
  AND r.description->>'$.node.record_id'=digest(canon(json_remove(r.description->'node','$.record_id')));
+CREATE TEMP VIEW dispatch_fields AS SELECT j.id,
+ json_object('job_plan',json(j.args->'plan'),'artifact_manifest',json(j.args->'manifest'),
+ 'execution_bundle',json(j.args->'execution_bundle_reference'),'placement_request',json(j.args->'placement'),
+ 'runtime_observation',json(j.args->'runtime_observation'),'runtime_capability_observation',json(j.args->'runtime_capability_observation'),
+ 'execution_challenge',json(j.args->'challenge'),'consumer_context',json(j.args->'consumer_context')) fields
+ FROM jobs j WHERE j.phase<=5;
 CREATE TEMP VIEW transfer AS SELECT j.*,u.bundle,u.archive,coalesce(u.n,0) n,u.total,u.block,
  'transfer-'||substr(j.id,8,32) tid,
  json_object('transfer_schema','mncs-fabric.bundle-transfer.v0.1','transfer_id','transfer-'||substr(j.id,8,32),
  'bundle_identity',u.bundle,'archive_identity',u.archive,'total_bytes',u.total,
  'chunk_bytes',u.block,'chunk_count',u.n) base,
- json_patch(json_object('job_plan',json(j.args->'plan'),'artifact_manifest',json(j.args->'manifest')),
- CASE WHEN j.upload IS NULL THEN '{}' ELSE json_object('execution_bundle',json(j.args->'execution_bundle_reference')) END) scope
+ (SELECT json_group_object(key,json(fields -> key)) FROM dispatch_fields df,json_each(df.fields)
+ WHERE df.id=j.id AND type<>'null') scope
  FROM jobs j LEFT JOIN uploads u ON u.id=j.upload JOIN input i ON j.worker=i.peer
  WHERE j.phase BETWEEN 1 AND 5;
 CREATE TEMP VIEW returned AS SELECT t.id,t.phase,t.seq,t.n,r.payload p,r.rid,
@@ -258,6 +466,10 @@ CREATE TEMP VIEW returned AS SELECT t.id,t.phase,t.seq,t.n,r.payload p,r.rid,
  WHEN r.type='execution.result' AND t.phase=5
  AND r.b->>'job_id'=t.args->>'$.plan.job_id' AND r.payload->>'$.record.job_identity'=t.args->>'$.plan.job_identity'
  AND r.payload->>'$.record.artifact_manifest_identity'=t.args->>'$.manifest.manifest_identity'
+ AND (t.args->>'placement' IS NULL OR (
+ r.payload->>'$.placement_admission.worker_identity'=r.peer AND r.payload->>'$.placement_admission.disposition'='PASS'
+ AND r.payload->>'$.placement_admission.placement_request_identity'=t.args->>'$.placement.placement_request_identity'
+ AND r.payload->>'$.placement_admission.decision_identity'=digest(canon(json_remove(r.payload->'placement_admission','$.decision_identity')))))
  AND r.payload->>'$.record.record_id'=digest(canon(json_remove(r.payload->'record','$.record_id')))
  AND r.payload->>'result_identity'=r.payload->>'$.record.record_id'
  AND r.payload->>'$.receipt.extensions."mncs-fabric:node-label"'=r.peer
@@ -275,19 +487,21 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  THEN RAISE(ABORT,'inactive session generation') END;
  SELECT CASE WHEN NEW.kind=3 AND (NEW.b->>'message_type' IS NOT 'worker.session.open' OR
  NOT EXISTS(SELECT 1 FROM nodes WHERE id=NEW.peer AND step6(2,link,enabled,NOT revoked,0,0)=1
- AND probing IS NULL AND NOT EXISTS(SELECT 1 FROM transfer WHERE command IS NOT NULL)))
+ AND probing IS NULL AND NOT EXISTS(SELECT 1 FROM head WHERE worker=NEW.peer AND command IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM transfer WHERE command IS NOT NULL)))
  THEN RAISE(ABORT,'duplicate or unauthorized session') END;
  SELECT CASE WHEN NEW.kind IN (3,4,7) AND NEW.b->>'message_type' IN
  ('worker.session.open','worker.heartbeat','worker.describe.result') AND NOT EXISTS(SELECT 1 FROM observation)
  THEN RAISE(ABORT,'invalid description binding') END;
  UPDATE nodes SET generation=generation+1,sid='session-'||lower(hex(randomblob(18))),link=NEW.link
  WHERE NEW.kind=3 AND id=NEW.peer;
- SELECT CASE WHEN NEW.kind=7 AND NEW.b->>'message_type'='worker.describe.result'
+ SELECT CASE WHEN NEW.kind IN (4,7) AND NEW.b->>'message_type'='worker.describe.result'
  AND NOT EXISTS(SELECT 1 FROM nodes WHERE id=NEW.peer AND probing=NEW.b->>'request_id')
  THEN RAISE(ABORT,'unsolicited description') END;
- UPDATE nodes SET seen=unixepoch(),description=(SELECT doc FROM observation),probing=NULL
+ UPDATE nodes SET seen=unixepoch(),description=CASE WHEN NEW.kind=4 AND NEW.b->>'message_type'='worker.heartbeat'
+ AND unixepoch(description->>'$.resource_snapshot.captured_at')>unixepoch(NEW.b->>'$.payload.description.resource_snapshot.captured_at')
+ THEN description ELSE (SELECT doc FROM observation) END,probing=NULL
  WHERE id=NEW.peer AND ((NEW.kind=3) OR (NEW.kind=4 AND NEW.b->>'message_type'='worker.heartbeat')
- OR (NEW.kind=7 AND NEW.b->>'message_type'='worker.describe.result' AND probing=NEW.b->>'request_id'));
+ OR (NEW.kind IN (4,7) AND NEW.b->>'message_type'='worker.describe.result' AND probing=NEW.b->>'request_id'));
  INSERT INTO send SELECT 'worker.session.accept',NEW.b->>'request_id','worker-session',
  json_object('session_id',sid,'generation',generation,'heartbeat_seconds',2,
  'controller_contract_identity',digest('mncs.fabric.service.v1')) FROM nodes WHERE id=NEW.peer AND NEW.kind=3;
@@ -296,17 +510,62 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
 
  -- Replies are consumed once and only for the reserved request.
  SELECT CASE WHEN NEW.kind=7 AND NEW.b->>'message_type'='worker.heartbeat' THEN RAISE(ABORT,'unexpected direct heartbeat') END;
- SELECT CASE WHEN NEW.kind=7 AND NEW.b->>'message_type'='worker.describe.result'
+ SELECT CASE WHEN NEW.kind IN (4,7) AND NEW.b->>'message_type'='worker.describe.result'
  AND NOT EXISTS(SELECT 1 FROM observation) THEN RAISE(ABORT,'invalid direct description') END;
+ DELETE FROM ack;
+ INSERT INTO ack SELECT run,pos,phase,config,command FROM head WHERE worker=NEW.peer AND command=NEW.b->>'request_id' AND NEW.kind IN (4,7);
+ INSERT INTO stage_log SELECT run,pos,phase,unixepoch(),NEW.b->>'message_type',
+ CASE phase WHEN 'CERTIFY' THEN coalesce(NEW.b->>'$.payload.certification.failing_layer',
+ CASE WHEN NEW.b->>'$.payload.certification.disposition' IS NOT 'CERTIFIED' THEN 'NOT_CERTIFIED'
+ WHEN NEW.b->>'$.payload.inventory.inventory_identity' IS NOT digest(canon(json_remove(NEW.b->'$.payload.inventory','$.inventory_identity'))) THEN 'INVENTORY_IDENTITY'
+ WHEN NEW.b->>'$.payload.certification.certification_identity' IS NOT digest(canon(json_remove(NEW.b->'$.payload.certification','$.certification_identity'))) THEN 'CERTIFICATE_IDENTITY'
+ WHEN config->>'version' IS NOT NULL AND config->>'version' IS NOT NEW.b->>'$.payload.inventory.fabric.worker_version' THEN 'VERSION_MISMATCH'
+ ELSE 'CERTIFIED' END)
+ WHEN 'STATUS' THEN NEW.b->>'$.payload.state.state'
+ WHEN 'APPLY' THEN coalesce((SELECT value->>'failure_class' FROM json_each(NEW.b,'$.payload.results') WHERE value->>'disposition'<>'PASS' LIMIT 1),'MAINTENANCE_REPLY') END
+ FROM ack;
+ UPDATE stages SET phase=CASE
+ WHEN phase='APPLY' AND NEW.b->>'message_type'='worker.maintenance.result'
+ AND json_array_length(NEW.b,'$.payload.results')=json_array_length(config,'$.actions')
+ AND NOT EXISTS(SELECT 1 FROM json_each(NEW.b,'$.payload.results') r WHERE r.value->>'disposition' IS NOT 'PASS'
+ OR r.value->>'action' IS NOT json_extract(stages.config,'$.actions['||r.key||'].action')
+ OR r.value->>'target' IS NOT json_extract(stages.config,'$.actions['||r.key||'].target'))
+ THEN CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.b,'$.payload.results') WHERE value->>'restart_required'=1) THEN 'RESTART' ELSE 'CERTIFY' END
+ WHEN phase='CERTIFY' AND NEW.b->>'message_type'='worker.certify.result'
+ AND NEW.b->>'$.payload.certification.disposition'='CERTIFIED'
+ AND NEW.b->>'$.payload.certification.worker_identity'=worker AND NEW.b->>'$.payload.inventory.worker_identity'=worker
+ AND NEW.b->'$.payload.certification.profiles'=coalesce(config->'profiles','[]')
+ AND NEW.b->>'$.payload.certification.inventory_identity'=NEW.b->>'$.payload.inventory.inventory_identity'
+ AND NEW.b->>'$.payload.inventory.inventory_identity'=digest(canon(json_remove(NEW.b->'$.payload.inventory','$.inventory_identity')))
+ AND NEW.b->>'$.payload.certification.certification_identity'=digest(canon(json_remove(NEW.b->'$.payload.certification','$.certification_identity')))
+ AND (config->>'version' IS NULL OR config->>'version'=NEW.b->>'$.payload.inventory.fabric.worker_version')
+ THEN 'STATUS'
+ WHEN phase='STATUS' AND NEW.b->>'message_type'='worker.management.result' AND NEW.b->>'$.payload.state.state'='READY'
+ AND NEW.b->>'$.payload.state.worker_identity'=worker
+ AND NEW.b->>'$.payload.state.management_state_identity'=digest(canon(json_remove(NEW.b->'$.payload.state','$.management_state_identity'))) THEN 'PASS'
+ ELSE 'FAIL' END,command=NULL,
+ restart=CASE WHEN phase='APPLY' AND EXISTS(SELECT 1 FROM json_each(NEW.b,'$.payload.results') WHERE value->>'restart_required'=1) THEN 1 ELSE restart END,
+ cert=coalesce(NEW.b->>'$.payload.certification.certification_identity',cert)
+ WHERE (run,pos) IN (SELECT run,pos FROM ack);
+ UPDATE stages SET phase='FAIL',command=NULL WHERE (run,pos) IN (SELECT run,pos FROM head WHERE deadline<unixepoch()
+ OR (worker=NEW.peer AND command IS NOT NULL AND (NEW.kind=8 OR (NEW.kind=5 AND EXISTS(SELECT 1 FROM nodes WHERE id=NEW.peer AND link=NEW.link)))));
+ -- Direct workers have no persistent session generation. Require a fresh
+ -- description with the configured target version before certification.
+ UPDATE nodes SET probe_at=unixepoch()-110 WHERE NEW.kind=7 AND id=NEW.peer AND EXISTS
+ (SELECT 1 FROM head WHERE worker=NEW.peer AND phase='RESTART' AND config->>'version' IS NOT NULL);
+ UPDATE stages SET phase='CERTIFY' WHERE phase='RESTART' AND worker=NEW.peer AND NEW.kind=7
+ AND NEW.b->>'message_type'='worker.describe.result' AND config->>'version'=NEW.b->>'$.payload.description.worker_service_version';
+ UPDATE stages SET phase='CERTIFY' WHERE phase='RESTART' AND worker=NEW.peer AND NEW.kind=3
+ AND generation<(SELECT generation FROM nodes WHERE id=NEW.peer);
  INSERT INTO progress SELECT *,step6(4,phase,code,1,seq+1,n) FROM returned WHERE NEW.kind IN (4,7);
  SELECT CASE WHEN NEW.kind IN (4,7) AND NEW.b->>'message_type' NOT IN ('worker.heartbeat','worker.describe.result')
- AND NOT EXISTS(SELECT 1 FROM progress) THEN RAISE(ABORT,'unsolicited response') END;
+ AND NOT EXISTS(SELECT 1 FROM progress) AND NOT EXISTS(SELECT 1 FROM ack) THEN RAISE(ABORT,'unsolicited response') END;
  UPDATE jobs SET phase=p.next_phase,seq=jobs.seq+(p.code=3),command=NULL,
  reason=CASE WHEN p.next_phase=8 THEN coalesce(p.p->>'diagnostic','invalid result or rejected command') END,
  result=CASE WHEN p.next_phase=6 THEN json_object('results',json_array(json_object(
  'schema_version','mncs-fabric.consumer-result.v0.1','disposition','EXECUTED',
  'worker_identity',NEW.peer,'request_identity',p.rid,'record',json(p.p->'record'),
- 'receipt',json(p.p->'receipt'),'job_identity',p.p->>'$.record.job_identity',
+ 'receipt',json(p.p->'receipt'),'placement_admission',json(p.p->'placement_admission'),'job_identity',p.p->>'$.record.job_identity',
  'record_identity',p.p->>'result_identity','receipt_identity',p.p->>'$.receipt.receipt_identity',
  'bundle_identity',p.p->>'$.execution_bundle.bundle_identity'))) END
  FROM progress p WHERE jobs.id=p.id;
@@ -320,11 +579,24 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  -- Polls use one outstanding command per worker. A direct command uses
  -- exactly the same reservation and result projection as a reverse session.
  UPDATE nodes SET probing='describe-'||lower(hex(randomblob(20))),probe_at=unixepoch()
- WHERE NEW.kind=6 AND id=NEW.peer AND direct AND enabled AND NOT revoked AND link=0
- AND unixepoch()-probe_at>120 AND NOT EXISTS(SELECT 1 FROM transfer);
+ WHERE id=NEW.peer AND enabled AND NOT revoked AND ((NEW.kind=6 AND direct AND link=0) OR
+ (NEW.kind=4 AND NEW.b->>'message_type'='worker.heartbeat' AND unixepoch()-unixepoch(description->>'$.resource_snapshot.captured_at')>=120))
+ AND NOT EXISTS(SELECT 1 FROM head WHERE worker=NEW.peer AND command IS NOT NULL) AND unixepoch()-probe_at>120 AND NOT EXISTS(SELECT 1 FROM transfer);
  INSERT INTO send SELECT 'worker.describe.request',probing,'worker-description',
  json_object('description_request_identity',digest(probing)) FROM nodes
- WHERE NEW.kind=6 AND id=NEW.peer AND link=0 AND probing IS NOT NULL AND NOT revoked;
+ WHERE ((NEW.kind=6 AND link=0) OR (NEW.kind=4 AND link=NEW.link)) AND id=NEW.peer AND probing IS NOT NULL AND NOT revoked;
+ UPDATE stages SET command='roll-'||random_token(),generation=(SELECT generation FROM nodes WHERE id=NEW.peer)
+ WHERE (run,pos) IN (SELECT run,pos FROM head WHERE worker=NEW.peer AND command IS NULL AND phase IN ('APPLY','CERTIFY','STATUS'))
+ AND ((NEW.kind=4 AND NEW.b->>'message_type'='worker.heartbeat') OR (NEW.kind=6 AND EXISTS(SELECT 1 FROM nodes WHERE id=NEW.peer AND link=0 AND direct)))
+ AND EXISTS(SELECT 1 FROM nodes WHERE id=NEW.peer AND enabled AND NOT revoked AND mode='ACTIVE')
+ AND NOT EXISTS(SELECT 1 FROM transfer) AND NOT EXISTS(SELECT 1 FROM send);
+ INSERT INTO send SELECT 'worker.'||verb||'.request',command,'worker-'||verb,
+ json_set(CASE phase WHEN 'APPLY' THEN json_object('actions',json(config->'actions'),'mode','apply','force',json('false'))
+ WHEN 'CERTIFY' THEN json_object('profiles',json(coalesce(config->>'profiles','[]')))
+ ELSE json_object('command','status','reason','post-rollout readiness') END,
+ '$.'||verb||'_request_identity',digest(canon(json_object('protocol_version','mncs-fabric.protocol.v0.1','message_type','worker.'||verb||'.request',
+ 'controller_id',controller,'worker_id',worker,'request_id',command))))
+ FROM (SELECT *,CASE phase WHEN 'APPLY' THEN 'maintenance' WHEN 'CERTIFY' THEN 'certify' ELSE 'management' END verb FROM head),clock WHERE changes()=1;
  INSERT INTO send SELECT CASE phase WHEN 1 THEN 'bundle.offer' WHEN 2 THEN 'bundle.chunk'
  WHEN 3 THEN 'bundle.commit' WHEN 4 THEN 'dispatch.request' END,
  CASE WHEN phase=4 THEN id ELSE tid||':'||phase||':'||seq END,
