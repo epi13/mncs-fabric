@@ -31,7 +31,7 @@ python scripts/qualify_native_socket.py --executable /tmp/fabric-request --worke
 ## Persistent native controller
 
 Build from adjacent checkouts on Linux with the compiler's Gen-10 stage 3,
-release VM, C11, OpenSSL, SQLite 3.45+ and json-c development packages.
+release VM, C11, OpenSSL, SQLite 3.45+, GLib 2.68+ and json-c development packages.
 
 ```sh
 python3 ../mncs-compiler/tools/build_actor.py \
@@ -47,11 +47,46 @@ The resulting ELF embeds the MNCS socket policy and state reducer, a C11
 Linux provider and SQLite views and triggers for protocol and storage.
 There is no Python controller process. The consumer and admin sockets
 serve fleet reads, inventory snapshots, drain, quarantine, resume, revoke,
-bundle upload, single-worker submission, dispatch and execution queries.
-Direct TLS descriptions refresh in the background. Reverse sessions use
-worker heartbeats. Fleet refresh reads the latest observation. Advanced
-placement, multi-replica requests, online enrollment, rollout and scheduled
-campaigns remain outside this profile. Unsupported requests fail closed.
+bundle upload, dispatch, replica groups and execution queries. The controller
+actively refreshes stale resource descriptions on both TLS transports.
+
+### Operating the fleet
+
+* Use the admin socket for enrollment.create, submit, pending, inspect,
+  approve, deny, expire and list. Deliver the single-use token privately.
+  The worker needs an existing client certificate from the configured CA.
+  Submit its canonical SubjectPublicKeyInfo PEM as the enrollment public key.
+  Approval activates the key immediately. A certificate pinned in the original
+  grants file keeps its configured identity. Revoke blocks subsequent traffic.
+* Execution requests accept a placement request, runtime observations,
+  consumer context and challenge. The controller filters eligible slots by
+  freshness, capabilities, worker binding, available host memory and backend.
+  Workers re-evaluate the exact request with live resources before execution.
+  The controller checks the returned admission identity. Request 1–64 replicas
+  using an idempotency key. One transaction reserves all distinct worker slots
+  or refuses the group. Status and result address the parent work ID. An
+  individual failure cannot become a successful group result.
+* Use schedule.enqueue, list, pause, resume, policy and tick for campaigns.
+  Supply availability_policy in the private grants file or pass policy to
+  tick. Missing worker windows hold work. Weekdays refer to local time in the
+  policy timezone. Priority sorts ascending. A tick durably assigns queued
+  items. As in the previous service, the caller supplies execution inputs
+  separately. An assignment does not run a command.
+* fleet.rollout defaults to a plan. An explicit apply starts one durable run.
+  Poll fleet.rollout with resume=true to read progress. The optional rollout
+  object on each configured worker accepts update_class, actions, profiles
+  and an expected version. Actions use the worker's validated maintenance
+  format. The controller snapshots them before sending anything. Empty actions
+  mean certification and readiness checks only. Configure actions locally
+  before requesting an update. The first failed canary always stops the run.
+  Check the worker directly after a lost maintenance acknowledgement. The
+  controller will not repeat an uncertain mutation.
+
+From the maintenance checkout run scripts/qualify_native_replicas.py with
+one --worker argument per available worker. The test checks a rollout plan,
+refusal of an oversized replica group, distinct execution receipts, placement
+admission and idempotent retrieval. Use scripts/verify_native_service.py
+for disposable enrollment, scheduling, rollout and crash tests.
 
 ### Upgrade from the Python service
 

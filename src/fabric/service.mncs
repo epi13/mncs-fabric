@@ -12,7 +12,8 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
         if age > bound || bound > 120000 { return 0; }
         if phase != 1 && phase != 2 { return 0; }
         if detail >= 1 && detail <= 12 { return detail; }
-        if detail >= 14 && detail <= 18 && phase == 2 { return detail; }
+        if detail >= 19 && detail <= 24 { return detail; }
+        if ((detail >= 14 && detail <= 18) || (detail >= 25 && detail <= 33)) && phase == 2 { return detail; }
         return 0;
     }
     // Session opening requires an unoccupied slot and an active grant.
@@ -42,6 +43,18 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
         return 0;
     }
     if event == 7 { return select(age <= bound && detail == 1, 1, 0); }
+    // Replica admission is atomic. Never silently reduce a request.
+    if event == 9 { return select(phase >= 1 && phase <= 64 && detail >= phase, 1, 0); }
+    // One-use enrollment and approval both require an unexpired grant.
+    if event == 10 { return select(phase == 0 && detail == 1 && age < bound, 1, 0); }
+    // A window with equal endpoints spans the full day.
+    if event == 11 {
+        if phase == detail { return 1; }
+        if phase < detail { return select(age >= phase && age < detail, 1, 0); }
+        return select(age >= phase || age < detail, 1, 0);
+    }
+    // No progress beyond an unverified canary or a failed mandatory step.
+    if event == 12 { return select(detail == 1 || (phase >= bound && age == 0), 1, 0); }
     if event == 8 {
         if phase == 1 && detail == 1 { return 1; }
         if phase == 2 && detail == 2 && age < bound { return 2; }
