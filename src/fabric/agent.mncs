@@ -1,0 +1,74 @@
+mncs 0.19;
+module mncs.fabric.agent.v1;
+
+// Portable worker. Effects are selected here, then fulfilled by the host.
+// Zero always refuses. All byte counts are measured after decoding.
+fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) -> (result: u64) {
+    if valid != 1 { return 0; }
+    // Framing and envelope lifetime. Only authenticated peer observations
+    // are supplied by the transport. No authority is read from payload flags.
+    if event == 1 {
+        if amount == 0 || amount > 2097152 || limit > 120000 { return 0; }
+        if phase == 1 || phase == 2 { return phase; }
+        return 0;
+    }
+    // Commands: describe, offer, chunk, commit, dispatch, certify, management.
+    if event == 2 {
+        if kind == 1 || kind == 6 || kind == 7 { return kind; }
+        if phase != 1 { return 0; }
+        if kind == 2 || kind == 3 || kind == 4 || kind == 5 { return kind; }
+        return 0;
+    }
+    // Transfer admission includes chunk count, block and archive limits.
+    if event == 3 {
+        if amount == 0 || amount > 67108864 || limit == 0 || limit > 32768 { return 0; }
+        if kind == 0 || kind > 2048 { return 0; }
+        if phase == 1 { return 2; }
+        return 1;
+    }
+    if event == 4 {
+        if phase != kind || amount == 0 || amount != limit || limit > 32768 { return 0; }
+        return 1;
+    }
+    if event == 5 {
+        if phase != kind || amount != limit || amount > 67108864 { return 0; }
+        return 1;
+    }
+    // A previous reservation with no committed result is indeterminate.
+    if event == 6 {
+        if phase == 2 { return 2; }
+        if phase != 0 || kind != 1 { return 0; }
+        if amount == 0 || amount > 86400 || limit > 16777216 { return 0; }
+        return 1;
+    }
+    // Management states: ready, maintenance, quarantined. Only status
+    // can observe a quarantined worker until the operator resumes it.
+    if event == 7 {
+        if kind == 1 { return phase; }
+        if kind == 2 && phase == 1 { return 2; }
+        if kind == 3 { return 1; }
+        if kind == 4 { return 3; }
+        return 0;
+    }
+    // Placement, trustworthy observation age and minimum host memory.
+    if event == 8 {
+        if phase > kind || amount < limit { return 0; }
+        return 1;
+    }
+    // Session transitions: open, heartbeat, execute one command, acknowledge.
+    if event == 9 {
+        if phase == 0 { return 1; }
+        if phase == 1 && kind == 1 { return 2; }
+        if phase == 2 && kind == 2 { return 3; }
+        if phase == 2 && kind == 3 { return 2; }
+        if phase == 3 && kind == 3 { return 2; }
+        return 0;
+    }
+    // Exit status is distinct from transport completion.
+    if event == 10 {
+        if phase != 0 || amount > limit { return 3; }
+        if kind == 0 { return 1; }
+        return 2;
+    }
+    return 0;
+}

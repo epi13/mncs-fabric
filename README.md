@@ -1,5 +1,7 @@
 # MNCS Fabric
 
+> **Native workers** — See the [portable worker guide](docs/native-worker.md) for builds, supported jobs, host bindings and migration of enrolled services.
+
 > **Native Linux controller** — The [build and migration guide](docs/native-sockets.md) covers the compiled MNCS socket policy and execution reducer, the Linux C11 provider and the embedded SQLite protocol and state schema. The running controller requires no Python interpreter. See the guide for the supported service operations and recovery limits.
 
 <!-- MNCS:generated:begin -->

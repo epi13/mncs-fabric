@@ -1,0 +1,24 @@
+mncs 0.19;
+module mncs.fabric.tests.agent;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.agent.v1 as agent;
+
+test transfer_and_binding() -> (result: TestResult) {
+    let ok: bool = agent.step(1, 1, 0, 1, 2097152, 120000) == 1
+        && agent.step(1, 1, 0, 1, 2097153, 120000) == 0
+        && agent.step(3, 0, 2, 1, 32769, 32768) == 1
+        && agent.step(4, 1, 0, 1, 1, 1) == 0
+        && agent.step(5, 2, 2, 0, 10, 10) == 0
+        && agent.step(5, 2, 2, 1, 10, 10) == 1;
+    return from_assertion(equals_bool(true, ok, 80127));
+}
+test uncertain_work_is_never_reissued() -> (result: TestResult) {
+    let ok: bool = agent.step(6, 0, 1, 1, 90, 4096) == 1
+        && agent.step(6, 1, 1, 1, 90, 4096) == 0
+        && agent.step(6, 2, 1, 1, 90, 4096) == 2
+        && agent.step(6, 2, 1, 0, 90, 4096) == 0
+        && agent.step(2, 3, 5, 1, 0, 0) == 0
+        && agent.step(10, 0, 0, 1, 4097, 4096) == 3;
+    return from_assertion(equals_bool(true, ok, 80128));
+}
