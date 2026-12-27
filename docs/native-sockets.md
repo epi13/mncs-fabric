@@ -1,5 +1,12 @@
 # Native Fabric socket qualification
 
+The Python migration tools and interoperability tests are preserved at the
+[maintenance snapshot](https://github.com/epi13/mncs-fabric/tree/6c5c7a6957015d2679f5d2e52ef0d572d9aa1d0f).
+To run the maintenance commands below from a separate checkout, use
+`git worktree add --detach ../fabric-compat 6c5c7a6957015d2679f5d2e52ef0d572d9aa1d0f`
+and enter that directory. This keeps the retired Python service separate
+from the native build.
+
 Fabric's `socket_step` drives framed reads and writes using the
 [embedded socket provider](https://github.com/epi13/mncs-compiler/blob/main/docs/embedded-sockets.md).
 The worker channel admits one byte through 2,097,152 bytes.
