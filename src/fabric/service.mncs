@@ -1,0 +1,51 @@
+mncs 0.19;
+module mncs.fabric.service.v1;
+
+// Native reducer executed inside the same durable transaction as each event.
+// 0 refusal. Phases 1 offer, 2 chunk, 3 commit, 4 ready, 5 dispatched,
+// 6 completed, 7 indeterminate, 8 failed. A sent job is never put back
+// into the dispatch queue by reconnect, recovery, timeout or late reply.
+fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: u64) -> (result: u64) {
+    if valid != 1 { return 0; }
+    // Service routing. Restrict operator writes to the admin surface.
+    if event == 1 {
+        if age > bound || bound > 120000 { return 0; }
+        if phase != 1 && phase != 2 { return 0; }
+        if detail >= 1 && detail <= 12 { return detail; }
+        if detail >= 14 && detail <= 18 && phase == 2 { return detail; }
+        return 0;
+    }
+    // Session opening requires an unoccupied slot and an active grant.
+    if event == 2 { return select(phase == 0 && detail == 1, 1, 0); }
+    // Placement requires a fresh observation, all requested capabilities,
+    // and an idle slot. An expired observation cannot authorize new work.
+    if event == 3 { return select(phase == 0 && detail == 1 && age <= bound, 1, 0); }
+    if event == 4 {
+        if phase == 1 && detail == 1 { return 2; }
+        if (phase == 1 || phase == 3) && detail == 2 { return 4; }
+        if phase == 2 && detail == 3 { return select(age < bound, 2, 3); }
+        if phase == 3 && detail == 4 { return 4; }
+        if phase == 5 && detail == 5 { return 6; }
+        return 8;
+    }
+    // Reserve exactly once before exposing an effect to the transport.
+    if event == 5 {
+        if age > bound { return 8; }
+        if phase >= 1 && phase <= 3 { return phase; }
+        if phase == 4 { return 5; }
+        return 0;
+    }
+    if event == 6 {
+        if phase == 5 { return 7; }
+        if phase >= 1 && phase <= 4 { return select(age <= bound, 1, 8); }
+        if phase >= 6 && phase <= 8 { return phase; }
+        return 0;
+    }
+    if event == 7 { return select(age <= bound && detail == 1, 1, 0); }
+    if event == 8 {
+        if phase == 1 && detail == 1 { return 1; }
+        if phase == 2 && detail == 2 && age < bound { return 2; }
+        if phase == 3 && detail == 3 && age == bound { return 3; }
+    }
+    return 0;
+}

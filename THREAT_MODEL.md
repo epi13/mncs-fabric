@@ -467,3 +467,23 @@ or application authorization. The host supervisor must enforce concurrency,
 CPU and memory limits. Never retry a job solely because a frame timed out.
 The qualification handler has no production authority. See
 [the socket test boundary](docs/native-sockets.md).
+
+## Native Linux controller
+
+The service account owns both mode 0600 sockets. Its admin socket is an
+operator capability. Client identity labels do not authenticate different
+users sharing that account. Protect the parent directory and grant file.
+Only locally provisioned CA chains and pinned certificates admit network
+peers. A peer cannot select a different grant by changing its message.
+Authorization changes outside the native registry require a new grant
+snapshot and restart. Revoke inside the running controller first.
+
+Requests are bounded, canonical and freshness checked. Service IDs and
+worker nonces survive process death until expiry. Transactions reserve
+dispatch before any network effect. A missing result after reservation
+requires investigation and never authorizes automatic duplicate execution.
+The journal protects against process failure, not an attacker controlling
+the service account or restoring a stale database. Back up the WAL with the
+database using SQLite backup. Bundle archive digests are checked on upload.
+Workers must verify logical bundle contents before running them. Treat
+worker reports as authenticated claims, not independent verification.

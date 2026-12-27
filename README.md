@@ -1,6 +1,6 @@
 # MNCS Fabric
 
-> **Gen-10 Native Convergence**: `mncs-fabric` is implemented in pure MNCS (`src/fabric/*.mncs`, `tests/native/*.mncs`, and `mncs/*.mncs`) with zero maintained host-language source files. See [`docs/native-bootstrap.md`](docs/native-bootstrap.md) and [`evidence/gen10-native-fabric-convergence-20261226.json`](evidence/gen10-native-fabric-convergence-20261226.json).
+> **Native Linux controller** — The [build and migration guide](docs/native-sockets.md) covers the compiled MNCS socket policy and execution reducer, the Linux C11 provider and the embedded SQLite protocol and state schema. The running controller requires no Python interpreter. See the guide for the supported service operations and recovery limits.
 
 <!-- MNCS:generated:begin -->
 ## Project entry

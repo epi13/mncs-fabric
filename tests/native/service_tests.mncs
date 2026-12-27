@@ -1,0 +1,27 @@
+mncs 0.19;
+module mncs.fabric.tests.service;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.service.v1 as svc;
+
+test restart_does_not_repeat_uncertain_execution() -> (result: TestResult) {
+    let ok: bool = svc.transition(6, 5, 0, 1, 2, 30) == 7
+        && svc.transition(6, 2, 0, 1, 2, 30) == 1
+        && svc.transition(6, 4, 0, 1, 31, 30) == 8
+        && svc.transition(6, 6, 0, 1, 31, 30) == 6
+        && svc.transition(5, 4, 0, 1, 0, 30) == 5
+        && svc.transition(5, 5, 0, 1, 0, 30) == 0
+        && svc.transition(4, 5, 5, 1, 0, 0) == 6
+        && svc.transition(4, 5, 5, 0, 0, 0) == 0;
+    return from_assertion(equals_bool(true, ok, 80105));
+}
+test authority_and_freshness_are_required() -> (result: TestResult) {
+    let ok: bool = svc.transition(1, 1, 15, 1, 1, 100) == 0
+        && svc.transition(1, 2, 15, 1, 1, 100) == 15
+        && svc.transition(1, 2, 1, 1, 101, 100) == 0
+        && svc.transition(2, 1, 1, 1, 0, 0) == 0
+        && svc.transition(3, 0, 1, 1, 301, 300) == 0
+        && svc.transition(3, 0, 0, 1, 0, 300) == 0
+        && svc.transition(3, 0, 1, 1, 0, 300) == 1;
+    return from_assertion(equals_bool(true, ok, 80106));
+}
