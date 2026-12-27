@@ -604,7 +604,21 @@ class ControllerService:
                 str(reference["archive_identity"]),
             )
         archive = content.parent / "archive.zip"
-        if self.rendezvous_ready and self._rendezvous is not None:
+        # Resolve the exact target once, before any side effects. Never retry
+        # a failed dispatch on a second transport.
+        use_session = self.rendezvous_ready
+        if (use_session and isinstance(requested_worker, str)
+                and requested_worker in getattr(self._worker_client, "remote_configs", {})):
+            row = next((item for item in self._rendezvous.states()
+                        if item.get("worker_id") == requested_worker), None)
+            if (row and row.get("membership_status") == "ENROLLED"
+                    and row.get("availability") == "UNAVAILABLE"
+                    and row.get("observation_source") == "controller-owned-rendezvous"
+                    and not row.get("session_id")):
+                if int(args.get("replicas", 1)) != 1:
+                    raise ProtocolError("targeted direct dispatch requires one replica")
+                use_session = False
+        if use_session:
             results = self._rendezvous.dispatch(
                 args["plan"], args["manifest"], worker_id=args.get("worker_id"),
                 replicas=int(args.get("replicas", 1)), request_id=args.get("request_id"),
