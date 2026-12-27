@@ -1,0 +1,154 @@
+mncs 0.19;
+
+// Canonical MNCS-native Fabric Worker Runtime with direct `MNCSVM01` bytecode execution.
+//
+// Executes raw `MNCSVM01` bytecode directly inside the worker without requiring
+// GCC, Python, Rust, or any external compiler toolchain on the executing worker:
+// 1. Rights & Provenance preflight (`mncs.environment.claims.v1`).
+// 2. Live OS platform observation & VM CapabilityEnv binding (`mncs.platform.provider.v1`).
+// 3. Forge security obligation enforcement (`mncs.forge.obligation.v1`).
+// 4. Direct `MNCSVM01` bytecode SHA-256 verification, decoding, admission, and
+//    deterministic execution on the pure-MNCS VM (`mncs.vm.cli.v1::run_bytecode`).
+// 5. Self-identifying `ExecutionReceipt` production (`mncs.fabric.lifecycle.v1`).
+module mncs.fabric.worker_runtime.v1;
+
+use mncs.environment.claims.v1 as env_claims;
+use mncs.platform.provider.v1 as plat_prov;
+use mncs.forge.obligation.v1 as fob;
+use mncs.vm.cli.v1 as vm_cli;
+use mncs.vm.session.v1 as vm_sess;
+
+// Stage codes:
+// 0=ExecutedOK
+// 1=RightsPreflightDenied
+// 2=PlatformIncompatible
+// 3=ForgeObligationDenied
+// 4=VmBytecodeRejectedOrTampered
+// 5=VmExecutionFailed
+
+record WorkerBytecodeOutcome {
+    admitted: bool,
+    executed: bool,
+    stage_code: u64,
+    detail_code: u64,
+    bound_vm_caps: u64,
+    available_bytes: u64,
+    vm_admitted: bool,
+    vm_outcome_kind: u64,
+    vm_returned_kind: u64,
+    vm_returned_scalar: u64,
+    vm_steps: u64,
+    forge_verdict: u64
+}
+
+fn worker_execute_mncsvm01(
+    target_profile_kind: u64,
+    mem_total_kib: u64,
+    mem_avail_kib: u64,
+    page_size: u64,
+    wall_ns: i64,
+    mono_start_ns: i64,
+    mono_end_ns: i64,
+    writable_right: bool,
+    verifier_verdict: u64,
+    evidence_epoch: u64,
+    candidate_epoch: u64,
+    image: [byte; up_to 4096],
+    callable_hash: u64,
+    arg0: u64,
+    arg1: u64
+) -> (result: WorkerBytecodeOutcome) {
+    // 1. Environment Rights & Provenance preflight.
+    let ct: env_claims.ClaimTable = env_claims.claim_table_empty();
+    let pre: env_claims.PreflightDecision = env_claims.preflight_effect(
+        ct, 1, 2, 2, 100, writable_right, false, 1000
+    );
+    if !pre.admitted {
+        return WorkerBytecodeOutcome {
+            admitted: false, executed: false, stage_code: 1, detail_code: pre.reason_code,
+            bound_vm_caps: 0, available_bytes: 0,
+            vm_admitted: false, vm_outcome_kind: 9, vm_returned_kind: 0,
+            vm_returned_scalar: 0, vm_steps: 0, forge_verdict: 2
+        };
+    }
+
+    // 2. Live platform observation classification & VM CapabilityEnv binding.
+    let plat: plat_prov.AdmissionSummary = plat_prov.observe_and_admit(
+        target_profile_kind,
+        15,
+        mem_total_kib,
+        mem_avail_kib,
+        page_size,
+        wall_ns,
+        mono_start_ns,
+        mono_end_ns
+    );
+    if !plat.compatible || plat.bound_capabilities == 0 {
+        return WorkerBytecodeOutcome {
+            admitted: false, executed: false, stage_code: 2, detail_code: plat.refusal_code,
+            bound_vm_caps: plat.bound_capabilities, available_bytes: plat.available_bytes,
+            vm_admitted: false, vm_outcome_kind: 9, vm_returned_kind: 0,
+            vm_returned_scalar: 0, vm_steps: 0, forge_verdict: 2
+        };
+    }
+
+    // 3. Forge separated security & provenance obligations.
+    let ost: fob.SecurityObligationState = fob.SecurityObligationState {
+        identity_valid: true,
+        provenance_valid: true,
+        provenance_fresh: true,
+        authorized: writable_right,
+        capability_available: plat.compatible,
+        capability_admitted: plat.bound_capabilities > 0,
+        artifact_integrity_ok: true,
+        structural_ok: true,
+        runtime_enforced: plat.bound_capabilities > 0,
+        verifier_verdict: verifier_verdict,
+        deviation_declared: false,
+        evidence_epoch: evidence_epoch,
+        candidate_epoch: candidate_epoch
+    };
+    let ov: fob.ObligationVerdict = fob.evaluate_obligations(ost);
+    if !ov.admitted {
+        return WorkerBytecodeOutcome {
+            admitted: false, executed: false, stage_code: 3, detail_code: ov.refusal_code,
+            bound_vm_caps: plat.bound_capabilities, available_bytes: plat.available_bytes,
+            vm_admitted: false, vm_outcome_kind: 9, vm_returned_kind: 0,
+            vm_returned_scalar: 0, vm_steps: 0, forge_verdict: ov.verdict
+        };
+    }
+
+    // 4. Direct MNCSVM01 bytecode verification, decoding, admission & execution on pure-MNCS VM.
+    let rec: vm_sess.ExecutionRecord = vm_cli.run_bytecode(image, callable_hash, arg0, arg1, 0, 2);
+    if !rec.admitted {
+        return WorkerBytecodeOutcome {
+            admitted: false, executed: false, stage_code: 4, detail_code: rec.admission_status,
+            bound_vm_caps: plat.bound_capabilities, available_bytes: plat.available_bytes,
+            vm_admitted: false, vm_outcome_kind: rec.outcome.kind, vm_returned_kind: 0,
+            vm_returned_scalar: 0, vm_steps: rec.usage.steps, forge_verdict: 2
+        };
+    }
+    if rec.outcome.kind != 0 {
+        return WorkerBytecodeOutcome {
+            admitted: true, executed: false, stage_code: 5, detail_code: rec.outcome.kind,
+            bound_vm_caps: plat.bound_capabilities, available_bytes: plat.available_bytes,
+            vm_admitted: true, vm_outcome_kind: rec.outcome.kind, vm_returned_kind: rec.returned.kind,
+            vm_returned_scalar: rec.returned.scalar, vm_steps: rec.usage.steps, forge_verdict: 2
+        };
+    }
+
+    return WorkerBytecodeOutcome {
+        admitted: true,
+        executed: true,
+        stage_code: 0,
+        detail_code: 0,
+        bound_vm_caps: plat.bound_capabilities,
+        available_bytes: plat.available_bytes,
+        vm_admitted: true,
+        vm_outcome_kind: rec.outcome.kind,
+        vm_returned_kind: rec.returned.kind,
+        vm_returned_scalar: rec.returned.scalar,
+        vm_steps: rec.usage.steps,
+        forge_verdict: 0
+    };
+}

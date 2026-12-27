@@ -1,0 +1,406 @@
+mncs 0.19;
+
+// Canonical MNCS-native stateful Fabric Controller service.
+//
+// Performs actual controller operational state transitions:
+// - Worker registration & membership continuity across restarts.
+// - Live capability & resource observation refresh.
+// - Capability-aware multi-worker placement & preference ranking (NEVER by machine name).
+// - Workload dispatch, slot accounting, cancellation, and receipt validation.
+// - Controller restart recovery: expires stale leases, marks in-flight workloads on
+//   lost workers as Unknown(8) (never fabricated into Completed), preserves enrolled
+//   memberships and completed receipts.
+module mncs.fabric.controller.v1;
+
+use mncs.fabric.worker.v1 as fw;
+use mncs.fabric.placement.v1 as fp;
+use mncs.fabric.lifecycle.v1 as fl;
+
+record WorkloadEntry {
+    active: bool,
+    state: u64,
+    // 0=Queued, 1=Admitted, 3=Executing, 4=Completed, 5=Failed, 6=Cancelled, 7=TimedOut, 8=Unknown
+    generation: u64,
+    worker_idx: u64,
+    worker_id_hex: [byte; 32],
+    artifact_digest_hex: [byte; 64],
+    execution_mode: u64,
+    idempotent_safe: bool,
+    attempt: u64,
+    exit_code: i64
+}
+
+record ControllerState {
+    workers: [fw.WorkerRecord; 8],
+    worker_count: u64,
+    workloads: [WorkloadEntry; 16],
+    workload_count: u64,
+    next_generation: u64,
+    operator_paused: bool,
+    completed_count: u64,
+    failed_count: u64,
+    unknown_count: u64
+}
+
+record ControllerPlaceResult {
+    admitted: bool,
+    reason_code: u64,
+    selected_worker_idx: u64,
+    work_idx: u64,
+    generation: u64,
+    state: ControllerState
+}
+
+record ControllerReceiptResult {
+    accepted: bool,
+    validation_code: u64,
+    final_state: u64,
+    state: ControllerState
+}
+
+record ControllerRecoverySummary {
+    expired_workers: u64,
+    orphaned_workloads_marked_unknown: u64,
+    preserved_workers: u64,
+    preserved_completed: u64,
+    state: ControllerState
+}
+
+record PlaceScan {
+    best_idx: u64,
+    best_hits: u64,
+    best_con: bool,
+    last_err: u64
+}
+
+record WorkerRecoverScan {
+    workers: [fw.WorkerRecord; 8],
+    expired: u64
+}
+
+record WorkloadRecoverScan {
+    workloads: [WorkloadEntry; 16],
+    orphaned: u64
+}
+
+fn blank_worker() -> (result: fw.WorkerRecord) {
+    return fw.WorkerRecord {
+        worker_id_hex: [48; 32],
+        membership_id_hex: [48; 32],
+        profile_kind: 0,
+        mgmt_state: 6,
+        cert_failed: true,
+        presence: 2,
+        lease_expires_at: 0,
+        obs_captured_at: 0,
+        obs_max_age_secs: 0,
+        provenance_class: 3,
+        obs_unknown_or_malformed: true,
+        cap_bits: 0,
+        resources: fw.WorkerResources {
+            mem_avail_mib: 0, storage_avail_mib: 0, active_slots: 0,
+            concurrency_limit: 0, resource_constrained: true
+        },
+        window: fw.WorkerWindow { day_in: false, begin_min: 0, finish_min: 0 }
+    };
+}
+
+fn blank_workload() -> (result: WorkloadEntry) {
+    return WorkloadEntry {
+        active: false,
+        state: 0,
+        generation: 0,
+        worker_idx: 8,
+        worker_id_hex: [48; 32],
+        artifact_digest_hex: [48; 64],
+        execution_mode: 0,
+        idempotent_safe: true,
+        attempt: 0,
+        exit_code: 0
+    };
+}
+
+fn controller_init() -> (result: ControllerState) {
+    return ControllerState {
+        workers: [blank_worker(); 8],
+        worker_count: 0,
+        workloads: [blank_workload(); 16],
+        workload_count: 0,
+        next_generation: 1,
+        operator_paused: false,
+        completed_count: 0,
+        failed_count: 0,
+        unknown_count: 0
+    };
+}
+
+// Register a new worker or refresh an existing enrolled worker by matching worker_id_hex.
+fn controller_register_worker(
+    st: ControllerState,
+    w: fw.WorkerRecord
+) -> (result: ControllerState) {
+    iterate i up_to 8 carrying found: u64 = 8 {
+        let idx: u64 = select(i < st.worker_count, i, 0);
+        let matched: bool = i < st.worker_count && st.workers[idx].worker_id_hex == w.worker_id_hex;
+        next found = select(found < 8, found, select(matched, i, 8));
+    }
+    if found < 8 {
+        return ControllerState {
+            ..st,
+            workers: replace(st.workers, found, w)
+        };
+    }
+    if st.worker_count >= 8 { return st; }
+    let slot: u64 = st.worker_count;
+    return ControllerState {
+        ..st,
+        workers: replace(st.workers, slot, w),
+        worker_count: slot +% 1
+    };
+}
+
+// Update live worker capability & resource observation (preserves worker & membership identity).
+fn controller_refresh_worker(
+    st: ControllerState,
+    worker_idx: u64,
+    now_ts: u64,
+    mem_avail_mib: u64,
+    presence: u64,
+    cap_bits: u64
+) -> (result: ControllerState) {
+    if worker_idx >= st.worker_count { return st; }
+    let w: fw.WorkerRecord = st.workers[worker_idx];
+    let updated: fw.WorkerRecord = fw.WorkerRecord {
+        ..w,
+        presence: presence,
+        lease_expires_at: select(presence == 0, now_ts +% 300, w.lease_expires_at),
+        obs_captured_at: now_ts,
+        cap_bits: cap_bits,
+        resources: fw.WorkerResources { ..w.resources, mem_avail_mib: mem_avail_mib }
+    };
+    return ControllerState {
+        ..st,
+        workers: replace(st.workers, worker_idx, updated)
+    };
+}
+
+// Select the highest-ranked compatible worker strictly by capability & preference hits.
+fn controller_submit_and_place(
+    st: ControllerState,
+    wl: fp.WorkloadSpec,
+    artifact_digest_hex: [byte; 64],
+    now_ts: u64,
+    now_min: u64
+) -> (result: ControllerPlaceResult) {
+    if st.operator_paused {
+        return ControllerPlaceResult {
+            admitted: false, reason_code: 1, selected_worker_idx: 8,
+            work_idx: 16, generation: 0, state: st
+        };
+    }
+    if st.workload_count >= 16 {
+        return ControllerPlaceResult {
+            admitted: false, reason_code: 7, selected_worker_idx: 8,
+            work_idx: 16, generation: 0, state: st
+        };
+    }
+
+    // Evaluate all enrolled workers and pick the best compatible one.
+    let init_scan: PlaceScan = PlaceScan { best_idx: 8, best_hits: 0, best_con: true, last_err: 2 };
+    iterate i up_to 8 carrying sc: PlaceScan = init_scan {
+        let idx: u64 = select(i < st.worker_count, i, 0);
+        let dec: fp.PlacementDecision = fp.evaluate_worker(st.workers[idx], wl, now_ts, now_min);
+        let valid_cand: bool = i < st.worker_count && dec.admitted;
+        let beats: bool = valid_cand && (sc.best_idx >= 8 || fp.rank_prefers(dec.preference_hits, dec.resource_constrained, sc.best_hits, sc.best_con));
+        next sc = PlaceScan {
+            best_idx: select(beats, i, sc.best_idx),
+            best_hits: select(beats, dec.preference_hits, sc.best_hits),
+            best_con: select(beats, dec.resource_constrained, sc.best_con),
+            last_err: select(i < st.worker_count && !dec.admitted, dec.reason_code, sc.last_err)
+        };
+    }
+
+    if sc.best_idx >= 8 {
+        return ControllerPlaceResult {
+            admitted: false, reason_code: sc.last_err, selected_worker_idx: 8,
+            work_idx: 16, generation: 0, state: st
+        };
+    }
+
+    let best_idx: u64 = sc.best_idx;
+
+    let sel: fw.WorkerRecord = st.workers[best_idx];
+    let w_busy: fw.WorkerRecord = fw.WorkerRecord {
+        ..sel,
+        resources: fw.WorkerResources {
+            ..sel.resources,
+            active_slots: sel.resources.active_slots +% 1
+        }
+    };
+    let widx: u64 = st.workload_count;
+    let gen: u64 = st.next_generation;
+    let entry: WorkloadEntry = WorkloadEntry {
+        active: true,
+        state: 3,
+        generation: gen,
+        worker_idx: best_idx,
+        worker_id_hex: sel.worker_id_hex,
+        artifact_digest_hex: artifact_digest_hex,
+        execution_mode: wl.execution_mode,
+        idempotent_safe: wl.idempotent_safe,
+        attempt: 1,
+        exit_code: 0
+    };
+    let st2: ControllerState = ControllerState {
+        ..st,
+        workers: replace(st.workers, best_idx, w_busy),
+        workloads: replace(st.workloads, widx, entry),
+        workload_count: widx +% 1,
+        next_generation: gen +% 1
+    };
+    return ControllerPlaceResult {
+        admitted: true,
+        reason_code: 0,
+        selected_worker_idx: best_idx,
+        work_idx: widx,
+        generation: gen,
+        state: st2
+    };
+}
+
+// Validate and commit a returned worker ExecutionReceipt, releasing the worker slot.
+fn controller_record_receipt(
+    st: ControllerState,
+    work_idx: u64,
+    rcpt: fl.ExecutionReceipt
+) -> (result: ControllerReceiptResult) {
+    if work_idx >= st.workload_count {
+        return ControllerReceiptResult {
+            accepted: false, validation_code: 4, final_state: 8, state: st
+        };
+    }
+    let wl: WorkloadEntry = st.workloads[work_idx];
+    if !wl.active || wl.state != 3 {
+        return ControllerReceiptResult {
+            accepted: false, validation_code: 1, final_state: wl.state, state: st
+        };
+    }
+    if rcpt.attempt_generation != wl.generation {
+        return ControllerReceiptResult {
+            accepted: false, validation_code: 1, final_state: wl.state, state: st
+        };
+    }
+    if rcpt.worker_id_hex != wl.worker_id_hex {
+        return ControllerReceiptResult {
+            accepted: false, validation_code: 2, final_state: wl.state, state: st
+        };
+    }
+    if rcpt.artifact_digest_hex != wl.artifact_digest_hex {
+        return ControllerReceiptResult {
+            accepted: false, validation_code: 3, final_state: wl.state, state: st
+        };
+    }
+
+    let final_st: u64 = select(rcpt.accepted, rcpt.final_state, 8);
+    let updated_wl: WorkloadEntry = WorkloadEntry {
+        ..wl,
+        active: false,
+        state: final_st,
+        exit_code: rcpt.exit_code
+    };
+    let widx: u64 = select(wl.worker_idx < st.worker_count, wl.worker_idx, 0);
+    let w_cur: fw.WorkerRecord = st.workers[widx];
+    let new_slots: u64 = select(w_cur.resources.active_slots > 0, w_cur.resources.active_slots -% 1, 0);
+    let w_rel: fw.WorkerRecord = fw.WorkerRecord {
+        ..w_cur,
+        resources: fw.WorkerResources { ..w_cur.resources, active_slots: new_slots }
+    };
+    let st2: ControllerState = ControllerState {
+        ..st,
+        workers: select(wl.worker_idx < st.worker_count, replace(st.workers, widx, w_rel), st.workers),
+        workloads: replace(st.workloads, work_idx, updated_wl),
+        completed_count: st.completed_count +% select(final_st == 4, 1, 0),
+        failed_count: st.failed_count +% select(final_st == 5 || final_st == 7, 1, 0),
+        unknown_count: st.unknown_count +% select(final_st == 8, 1, 0)
+    };
+    return ControllerReceiptResult {
+        accepted: rcpt.accepted,
+        validation_code: rcpt.validation_code,
+        final_state: final_st,
+        state: st2
+    };
+}
+
+// Cancel an active workload and release its worker slot.
+fn controller_cancel_workload(
+    st: ControllerState,
+    work_idx: u64
+) -> (result: ControllerState) {
+    if work_idx >= st.workload_count { return st; }
+    let wl: WorkloadEntry = st.workloads[work_idx];
+    if !wl.active { return st; }
+    let updated_wl: WorkloadEntry = WorkloadEntry { ..wl, active: false, state: 6 };
+    let widx: u64 = select(wl.worker_idx < st.worker_count, wl.worker_idx, 0);
+    let w_cur: fw.WorkerRecord = st.workers[widx];
+    let new_slots: u64 = select(w_cur.resources.active_slots > 0, w_cur.resources.active_slots -% 1, 0);
+    let w_rel: fw.WorkerRecord = fw.WorkerRecord {
+        ..w_cur,
+        resources: fw.WorkerResources { ..w_cur.resources, active_slots: new_slots }
+    };
+    return ControllerState {
+        ..st,
+        workers: select(wl.worker_idx < st.worker_count, replace(st.workers, widx, w_rel), st.workers),
+        workloads: replace(st.workloads, work_idx, updated_wl)
+    };
+}
+
+// Controller restart recovery: expire stale worker leases, mark in-flight workloads
+// on lost/stale workers as Unknown(8), preserve memberships and completed receipts.
+fn controller_recover(
+    st: ControllerState,
+    now_ts: u64
+) -> (result: ControllerRecoverySummary) {
+    let w_init: WorkerRecoverScan = WorkerRecoverScan { workers: st.workers, expired: 0 };
+    iterate i up_to 8 carrying wsc: WorkerRecoverScan = w_init {
+        let idx: u64 = select(i < st.worker_count, i, 0);
+        let w: fw.WorkerRecord = wsc.workers[idx];
+        let expired: bool = i < st.worker_count && w.presence == 0 && now_ts > w.lease_expires_at;
+        let w_stale: fw.WorkerRecord = fw.WorkerRecord {
+            ..w,
+            presence: 1,
+            resources: fw.WorkerResources { ..w.resources, active_slots: 0 }
+        };
+        next wsc = WorkerRecoverScan {
+            workers: select(expired, replace(wsc.workers, idx, w_stale), wsc.workers),
+            expired: wsc.expired +% select(expired, 1, 0)
+        };
+    }
+
+    let wl_init: WorkloadRecoverScan = WorkloadRecoverScan { workloads: st.workloads, orphaned: 0 };
+    iterate j up_to 16 carrying wlsc: WorkloadRecoverScan = wl_init {
+        let jdx: u64 = select(j < st.workload_count, j, 0);
+        let wl: WorkloadEntry = wlsc.workloads[jdx];
+        let widx: u64 = select(wl.worker_idx < st.worker_count, wl.worker_idx, 0);
+        let worker_lost: bool = wl.worker_idx >= st.worker_count || wsc.workers[widx].presence != 0;
+        let mark_unk: bool = j < st.workload_count && wl.active && wl.state == 3 && worker_lost;
+        let wl_unk: WorkloadEntry = WorkloadEntry { ..wl, active: false, state: 8 };
+        next wlsc = WorkloadRecoverScan {
+            workloads: select(mark_unk, replace(wlsc.workloads, jdx, wl_unk), wlsc.workloads),
+            orphaned: wlsc.orphaned +% select(mark_unk, 1, 0)
+        };
+    }
+
+    let st2: ControllerState = ControllerState {
+        ..st,
+        workers: wsc.workers,
+        workloads: wlsc.workloads,
+        unknown_count: st.unknown_count +% wlsc.orphaned
+    };
+    return ControllerRecoverySummary {
+        expired_workers: wsc.expired,
+        orphaned_workloads_marked_unknown: wlsc.orphaned,
+        preserved_workers: st2.worker_count,
+        preserved_completed: st2.completed_count,
+        state: st2
+    };
+}

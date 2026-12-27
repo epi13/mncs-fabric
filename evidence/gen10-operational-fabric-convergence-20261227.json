@@ -1,0 +1,59 @@
+{
+  "schema_version": "mncs-fabric.gen10-operational-convergence.v1",
+  "campaign": "gen10-operational-fabric-20261227",
+  "repository": "mncs-fabric",
+  "native_test_verification": {
+    "suites_total": 6,
+    "tests_total": 10,
+    "tests_passed": 10,
+    "tests_failed": 0
+  },
+  "native_worker_runtime_artifact": {
+    "entry_point": "mncs.fabric.worker_runtime.v1::worker_execute_mncsvm01",
+    "vm_artifact_id": "sha256:eeb7d553d72fff0f7534e1fff3f9e51d95e7fe87bb3231c5931ce1c55b91ac4d",
+    "vm_compile_seconds": 11.929,
+    "transitional_c11_gcc_o2_seconds": 54.451,
+    "worker_elf_bytes_fedora_o2": 704960,
+    "worker_peak_rss_kib": 3748,
+    "direct_mncsvm01_latency_ms": 1.29,
+    "direct_mncsvm01_throughput_cps": 772.7,
+    "zero_toolchain_env": "env -i PATH=/nonexistent"
+  },
+  "live_host_os_observation_qualification": {
+    "host_os": "Linux Fedora x86_64",
+    "mem_total_kib": 32628232,
+    "mem_avail_kib": 18983088,
+    "page_size_bytes": 4096,
+    "bytecode_program": "mncs.alpine.page_budget::fits (160-byte MNCSVM01)",
+    "fits_128_256_result": {"vm_returned_scalar": 1, "vm_steps": 2, "bound_vm_caps": 2, "forge_verdict": 0},
+    "over_512_256_result": {"vm_returned_scalar": 0, "vm_steps": 2, "bound_vm_caps": 2, "forge_verdict": 0}
+  },
+  "heterogeneous_live_worker_qualification": [
+    {
+      "target": "alpine-musl-x86_64",
+      "worker_id": "collamore02-alpine",
+      "outcome": "PASS",
+      "execution_record_identity": "sha256:b93321cc9f96d063191755af8da4d3fc58cf0d8e04bc9a3d9099609ce1e3d9fa",
+      "end_to_end_ms": 31091.9,
+      "remote_duration_seconds": 20.745,
+      "retained_output_bytes": 139,
+      "execution_phase_env": "PATH=/nonexistent",
+      "bit_for_bit_parity": true
+    },
+    {
+      "target": "freebsd-amd64",
+      "worker_id": "worker-04",
+      "outcome": "PASS",
+      "execution_record_identity": "sha256:546ea71e105ab672230fde5565b104c6af3d47ea77a2e38a322937a1351af176",
+      "end_to_end_ms": 10293.5,
+      "remote_duration_seconds": 1.509,
+      "retained_output_bytes": 139,
+      "execution_phase_env": "PATH=/nonexistent",
+      "bit_for_bit_parity": true
+    }
+  ],
+  "external_blocker_for_live_daemon_replacement": {
+    "blocking_surface": ["mncs-language", "mncs-compiler", "mncs-platform"],
+    "summary": "MNCS 0.19 and mncs_c11_backend.py do not yet provide native TCP/TLS socket, Unix domain socket, durable file I/O, or event-loop capability bindings required to replace the resident mncs-fabric-controller.service (0.2.0a31) network daemon without introducing host-language wrapper shims."
+  }
+}

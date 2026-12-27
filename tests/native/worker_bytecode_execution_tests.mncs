@@ -1,0 +1,126 @@
+mncs 0.19;
+
+module mncs.fabric.tests.worker_bytecode_execution;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.vm.dag.v1 as dag;
+use mncs.vm.session.v1 as vm_sess;
+use mncs.fabric.worker_runtime.v1 as wr;
+
+fn put_u16(buf: [byte; 160], off: u64, v: u64) -> (result: [byte; 160]) {
+    let b0: [byte; 160] = replace(buf, off, (v & 255) as byte);
+    return replace(b0, off +% 1, ((v >> 8) & 255) as byte);
+}
+
+fn put_u64(buf: [byte; 160], off: u64, v: u64) -> (result: [byte; 160]) {
+    let b0: [byte; 160] = replace(buf, off, (v & 255) as byte);
+    let b1: [byte; 160] = replace(b0, off +% 1, ((v >> 8) & 255) as byte);
+    let b2: [byte; 160] = replace(b1, off +% 2, ((v >> 16) & 255) as byte);
+    let b3: [byte; 160] = replace(b2, off +% 3, ((v >> 24) & 255) as byte);
+    let b4: [byte; 160] = replace(b3, off +% 4, ((v >> 32) & 255) as byte);
+    let b5: [byte; 160] = replace(b4, off +% 5, ((v >> 40) & 255) as byte);
+    let b6: [byte; 160] = replace(b5, off +% 6, ((v >> 48) & 255) as byte);
+    return replace(b6, off +% 7, ((v >> 56) & 255) as byte);
+}
+
+fn build_alpine_page_budget_image() -> (result: [byte; 160]) {
+    let z0: [byte; 160] = [0; 160];
+    let m0: [byte; 160] = replace(z0, 0, 77);
+    let m1: [byte; 160] = replace(m0, 1, 78);
+    let m2: [byte; 160] = replace(m1, 2, 67);
+    let m3: [byte; 160] = replace(m2, 3, 83);
+    let m4: [byte; 160] = replace(m3, 4, 86);
+    let m5: [byte; 160] = replace(m4, 5, 77);
+    let m6: [byte; 160] = replace(m5, 6, 48);
+    let m7: [byte; 160] = replace(m6, 7, 49);
+
+    let c0: [byte; 160] = put_u16(m7, 40, 1);
+    let c1: [byte; 160] = put_u16(c0, 42, 1);
+    let c2: [byte; 160] = put_u16(c1, 44, 1);
+    let c3: [byte; 160] = put_u16(c2, 46, 0);
+    let c4: [byte; 160] = put_u16(c3, 48, 1);
+    let c5: [byte; 160] = put_u16(c4, 50, 0);
+
+    let f0: [byte; 160] = put_u16(c5, 52, 0);
+    let f1: [byte; 160] = put_u16(f0, 54, 2);
+    let f2: [byte; 160] = put_u16(f1, 56, 3);
+    let f3: [byte; 160] = put_u16(f2, 58, 0);
+    let f4: [byte; 160] = put_u16(f3, 60, 1);
+    let f5: [byte; 160] = put_u16(f4, 62, 0);
+    let f6: [byte; 160] = put_u16(f5, 64, 0);
+
+    let b0: [byte; 160] = put_u16(f6, 66, 0);
+    let b1: [byte; 160] = put_u16(b0, 68, 2);
+    let b2: [byte; 160] = put_u16(b1, 70, 0);
+    let b3: [byte; 160] = put_u16(b2, 72, 1);
+    let b4: [byte; 160] = put_u16(b3, 74, 0);
+    let b5: [byte; 160] = put_u16(b4, 76, 258);
+
+    let i0: [byte; 160] = put_u16(b5, 90, 4);
+    let i1: [byte; 160] = put_u16(i0, 92, 2);
+    let i2: [byte; 160] = put_u16(i1, 94, 0);
+    let i3: [byte; 160] = put_u16(i2, 96, 1);
+    let i4: [byte; 160] = put_u16(i3, 100, 4);
+    let i5: [byte; 160] = put_u16(i4, 112, 1);
+
+    let fits_h: u64 = vm_sess.fnv1a_bytes([102, 105, 116, 115]);
+    let k0: [byte; 160] = put_u64(i5, 122, fits_h);
+    let k1: [byte; 160] = put_u64(k0, 130, 1001);
+    let k2: [byte; 160] = put_u16(k1, 138, 0);
+
+    let payload: [byte; up_to 4096] = k2[40..160];
+    let dig: [byte; 32] = dag.compute_artifact_digest(payload);
+    iterate j up_to 32 carrying sealed: [byte; 160] = k2 {
+        next sealed = replace(sealed, 8 +% j, dig[j]);
+    }
+    return sealed;
+}
+
+test direct_mncsvm01_worker_execution() -> (result: TestResult) {
+    let img: [byte; 160] = build_alpine_page_budget_image();
+    let img_view: [byte; up_to 4096] = img[0..160];
+    let fits_h: u64 = vm_sess.fnv1a_bytes([102, 105, 116, 115]);
+
+    // Execute real MNCSVM01 bytecode directly inside the native worker (128 <= 256 -> true)
+    let out: wr.WorkerBytecodeOutcome = wr.worker_execute_mncsvm01(
+        2, 4194304, 2097152, 4096, 1735257600000000000, 1000, 2000,
+        true, 0, 5, 5,
+        img_view, fits_h, 128, 256
+    );
+    return from_assertion(equals_bool(
+        true,
+        out.admitted && out.executed && out.stage_code == 0
+            && out.bound_vm_caps == 2 && out.vm_admitted
+            && out.vm_outcome_kind == 0 && out.vm_returned_kind == 1
+            && out.vm_returned_scalar == 1 && out.vm_steps == 2 && out.forge_verdict == 0,
+        80201
+    ));
+}
+
+test direct_mncsvm01_tamper_and_forge_refusals() -> (result: TestResult) {
+    let img: [byte; 160] = build_alpine_page_budget_image();
+    let fits_h: u64 = vm_sess.fnv1a_bytes([102, 105, 116, 115]);
+
+    // 1. Stale candidate epoch refused by Forge (stage 3, verdict UNKNOWN=1)
+    let out_stale: wr.WorkerBytecodeOutcome = wr.worker_execute_mncsvm01(
+        2, 4194304, 2097152, 4096, 1735257600000000000, 1000, 2000,
+        true, 0, 4, 5,
+        img[0..160], fits_h, 128, 256
+    );
+
+    // 2. Tampered MNCSVM01 bytecode refused by VM SHA-256 verification (stage 4, status 5)
+    let bad_img: [byte; 160] = replace(img, 100, 5);
+    let out_tamp: wr.WorkerBytecodeOutcome = wr.worker_execute_mncsvm01(
+        2, 4194304, 2097152, 4096, 1735257600000000000, 1000, 2000,
+        true, 0, 5, 5,
+        bad_img[0..160], fits_h, 128, 256
+    );
+
+    return from_assertion(equals_bool(
+        true,
+        !out_stale.executed && out_stale.stage_code == 3 && out_stale.forge_verdict == 1
+            && !out_tamp.executed && out_tamp.stage_code == 4 && out_tamp.detail_code == 5,
+        80202
+    ));
+}

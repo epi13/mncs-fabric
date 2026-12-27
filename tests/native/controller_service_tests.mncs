@@ -1,0 +1,63 @@
+mncs 0.19;
+
+module mncs.fabric.tests.controller_service;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.worker.v1 as fw;
+use mncs.fabric.placement.v1 as fp;
+use mncs.fabric.lifecycle.v1 as fl;
+use mncs.fabric.controller.v1 as fc;
+
+test stateful_controller_placement_receipt_and_recovery() -> (result: TestResult) {
+    let st0: fc.ControllerState = fc.controller_init();
+
+    // Enroll two heterogeneous workers (Alpine x86_64 profile=2, Windows CUDA profile=5)
+    let w_alp: fw.WorkerRecord = fw.make_worker([97, 108, 112, 49], 2, 1000, 4096, 16384, 2, false);
+    let w_win: fw.WorkerRecord = fw.make_worker([119, 105, 110, 49], 5, 1000, 16384, 65536, 2, false);
+    let st1: fc.ControllerState = fc.controller_register_worker(st0, w_alp);
+    let st2: fc.ControllerState = fc.controller_register_worker(st1, w_win);
+
+    // 1. Capability-aware placement: CUDA workload MUST select worker 1 (never by name)
+    let dig: [byte; 64] = [66; 64];
+    let wl_cuda: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 512, preferred_caps: 0, execution_mode: 0,
+        min_mem_mib: 1024, min_storage_mib: 64, replicas: 1, priority: 0,
+        idempotent_safe: true, authority_valid: true, authority_revoked: false, authority_expired: false
+    };
+    let p1: fc.ControllerPlaceResult = fc.controller_submit_and_place(st2, wl_cuda, dig, 1050, 600);
+
+    // 2. Commit valid receipt -> completed_count == 1, active_slots back to 0
+    let rcpt1: fl.ExecutionReceipt = fl.collect_execution_receipt(
+        p1.generation, p1.generation,
+        w_win.worker_id_hex, w_win.worker_id_hex,
+        dig, dig, false, false, false, 5, 0, 0, 4096, 15
+    );
+    let r1: fc.ControllerReceiptResult = fc.controller_record_receipt(p1.state, p1.work_idx, rcpt1);
+
+    // 3. Submit musl/x86_64 direct bytecode workload -> MUST select worker 0 (Alpine)
+    let wl_alp: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 2057, preferred_caps: 1024, execution_mode: 0,
+        min_mem_mib: 512, min_storage_mib: 64, replicas: 1, priority: 0,
+        idempotent_safe: true, authority_valid: true, authority_revoked: false, authority_expired: false
+    };
+    let p2: fc.ControllerPlaceResult = fc.controller_submit_and_place(r1.state, wl_alp, dig, 1050, 600);
+
+    // 4. Simulate controller restart after lease expiry (now_ts = 1500 > 1300):
+    //    both workers expire to STALE(1), in-flight workload p2 marked Unknown(8),
+    //    enrolled memberships (2) and completed receipt (1) preserved!
+    let rec: fc.ControllerRecoverySummary = fc.controller_recover(p2.state, 1500);
+
+    let ok: bool = st2.worker_count == 2
+        && p1.admitted && p1.selected_worker_idx == 1 && p1.generation == 1
+        && r1.accepted && r1.final_state == 4 && r1.state.completed_count == 1
+        && r1.state.workers[1].resources.active_slots == 0
+        && p2.admitted && p2.selected_worker_idx == 0 && p2.generation == 2
+        && rec.expired_workers == 2
+        && rec.orphaned_workloads_marked_unknown == 1
+        && rec.preserved_workers == 2
+        && rec.preserved_completed == 1
+        && rec.state.workloads[p2.work_idx].state == 8;
+
+    return from_assertion(equals_bool(true, ok, 80101));
+}
