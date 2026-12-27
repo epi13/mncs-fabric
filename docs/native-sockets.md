@@ -131,3 +131,18 @@ dispatches FAILED with UNKNOWN in their reason. Investigate these at the
 worker before retrying. To roll back, freeze work, reconcile native-only
 jobs and revocations, stop the unit, remove the drop-in, reload and start
 the prior unit. The old service cannot read native state.
+
+## Installing the compatibility client
+
+Use full Git history and uv. From this checkout run
+`deploy/native/install-client.sh --control` to install the pinned transport,
+launcher and client in an existing sibling Control environment. Set
+MNCS_CONTROL_ROOT for a different checkout. For other consumers pass the
+virtual environment Python executable as the single argument, or use
+`--user` for user Python. Installations use archived sources and survive
+branch switches. An editable link to native main cannot supply FabricClient.
+
+The native controller advertises compatibility with client 0.2.0a31.
+The service status exposes only supported operations and the 131072-byte
+output ceiling. Control checks the advertised capabilities and bounds
+the plan before calculating the job identity.
