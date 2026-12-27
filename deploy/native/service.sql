@@ -73,6 +73,14 @@ CREATE TEMP VIEW fleet AS SELECT id, fresh,
  ) WHERE cap IS NOT NULL),'[]')),'concurrency_limit',1) row FROM live WHERE enabled;
 CREATE TEMP VIEW summary AS SELECT json_object('outcome','PASS','controller_id',controller,
  'workers',json((SELECT json_group_array(json(row) ORDER BY id) FROM fleet)),
+ -- Public client protocol compatibility, independent of the worker build.
+ 'fabric_version','0.2.0a31','max_output_bytes',131072,
+ 'service_features',json_object('persistent_fleet_read',json('true'),
+ 'last_known_fleet_status',json('true'),'persistent_fleet_refresh',json('true'),
+ 'persistent_service_execution',json('true'),'worker_rendezvous',json('true')),
+ 'service_capabilities',json_object('operations',json_object(
+ 'fleet.list',json('true'),'fleet.status',json('true'),'fleet.refresh',json('true'),
+ 'execution.dispatch',json('true'))),
  'worker_count',(SELECT count(*) FROM fleet),'service','native-mncs','fleet_authority','persistent-controller') body FROM clock;
 CREATE TABLE IF NOT EXISTS replicas(child TEXT PRIMARY KEY REFERENCES jobs(id), parent TEXT NOT NULL, ordinal INTEGER NOT NULL, UNIQUE(parent,ordinal));
 CREATE TEMP TABLE chosen(worker TEXT PRIMARY KEY, ordinal INTEGER);
