@@ -55,6 +55,9 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
     }
     // No progress beyond an unverified canary or a failed mandatory step.
     if event == 12 { return select(detail == 1 || (phase >= bound && age == 0), 1, 0); }
+    // Legacy workers may fail solely on optional Ollama discovery.
+    // phase counts explicit inference profiles, detail counts other failures.
+    if event == 13 { return select(phase == 0 && detail == 0 && age == 2, 1, 0); }
     if event == 8 {
         if phase == 1 && detail == 1 { return 1; }
         if phase == 2 && detail == 2 && age < bound { return 2; }

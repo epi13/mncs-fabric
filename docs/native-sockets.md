@@ -52,6 +52,14 @@ actively refreshes stale resource descriptions on both TLS transports.
 
 ### Operating the fleet
 
+Ollama is optional for general workers. Installing its CLI does not select
+an inference profile. Only the explicitly assigned mncs-inference-worker
+and mncs-mnel-worker profiles require the inference checks. Older agents
+can report failed Ollama and model discovery checks when the endpoint is
+offline. The native controller records OPTIONAL_OLLAMA_OFFLINE for that
+specific case and still checks the other layers, evidence identities,
+expected version and READY status. The original certification is unchanged.
+
 * Use the admin socket for enrollment.create, submit, pending, inspect,
   approve, deny, expire and list. Deliver the single-use token privately.
   The worker needs an existing client certificate from the configured CA.

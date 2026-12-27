@@ -45,3 +45,12 @@ test window_and_canary_gates() -> (result: TestResult) {
         && svc.transition(12, 1, 0, 1, 0, 1) == 1;
     return from_assertion(equals_bool(true, ok, 80108));
 }
+
+test optional_runtime_never_masks_required_health() -> (result: TestResult) {
+    let ok: bool = svc.transition(13, 0, 0, 1, 2, 0) == 1
+        && svc.transition(13, 1, 0, 1, 2, 0) == 0
+        && svc.transition(13, 0, 1, 1, 2, 0) == 0
+        && svc.transition(13, 0, 0, 0, 2, 0) == 0
+        && svc.transition(13, 0, 0, 1, 0, 0) == 0;
+    return from_assertion(equals_bool(true, ok, 80109));
+}
