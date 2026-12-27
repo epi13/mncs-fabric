@@ -119,6 +119,10 @@ class RendezvousTests(unittest.TestCase):
                 session._pending[0]["request_id"], "current-description"
             )
 
+            # Queue timeout must leave the inventory owner and request intact.
+            with self.assertRaises(TransportTimeoutError):
+                session.submit(envelope("worker.describe.request", "queued-read"), timeout=0.01)
+            self.assertEqual(session._pending[0]["request_id"], "current-description")
             session.complete(
                 envelope("worker.describe.result", "timed-out-description")
             )

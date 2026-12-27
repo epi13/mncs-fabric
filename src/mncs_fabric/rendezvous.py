@@ -136,8 +136,19 @@ class RendezvousSession:
         with self._condition:
             if self.closed:
                 raise ProtocolError("worker rendezvous session is closed")
-            if self._pending is not None:
-                raise ProtocolError("worker rendezvous session already has a command in flight")
+            # A scheduled read can overlap a job. Wait only behind a read,
+            # within the original deadline, without resending either command.
+            while self._pending is not None:
+                if self._pending[0].get("message_type") != "worker.describe.request":
+                    raise ProtocolError("worker rendezvous session already has a command in flight")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TransportTimeoutError("worker inventory read still in flight")
+                self._condition.wait(remaining)
+                if self.closed:
+                    raise ProtocolError("worker rendezvous session is closed")
+            if time.monotonic() >= deadline:
+                raise TransportTimeoutError("worker rendezvous deadline expired before submission")
             self._pending = (command, None, None)
             self._condition.notify_all()
             while self._pending is not None and self._pending[1] is None and self._pending[2] is None and not self.closed:
@@ -145,10 +156,12 @@ class RendezvousSession:
                 if remaining <= 0:
                     self._timed_out_requests.append(str(command["request_id"]))
                     self._pending = None
+                    self._condition.notify_all()
                     raise TransportTimeoutError("worker rendezvous command timed out")
                 self._condition.wait(remaining)
             pending = self._pending
             self._pending = None
+            self._condition.notify_all()
             if self.closed:
                 raise ProtocolError("worker rendezvous session disconnected")
             if pending is None or pending[1] is None:
