@@ -1,12 +1,54 @@
-# Windows Fabric worker operations
+# Native Windows Fabric worker operations
 
-The canonical installer is `deploy/windows/Install-FabricWorker.ps1` in the
-MNCS/Fabric repository. The repository copy is the source of truth. It installs
-the generated launcher, `windows_worker_launcher.py` for bounded helper use,
-and `launcher/worker-config.json` under the worker root. It does not replace
-certificates, trust state, worker ledgers, bundles, or bundle caches.
+For an enrolled dual-transport worker, open elevated Windows PowerShell
+as the account that owns the enrollment. Drain jobs before migration.
+Stop any manually started copies of the agent and the old worker tasks.
+Keep the existing agent.exe, win.json, direct.json, trust and state in
+the account's mncs-fabric-worker\native installation. From the repository run
 
-## Installed layout
+```powershell
+.\deploy\native\Install-WorkerTasks.ps1
+Get-ScheduledTask MNCS-Fabric-* | Format-Table TaskName,State
+Get-Process agent | Format-Table Id,SessionId,StartTime
+```
+
+The installer replaces the two named agent tasks. It uses a limited S4U
+token for the current account, without a stored password or interactive
+desktop. Use local files and certificate authentication. S4U cannot use
+the user's Windows network credentials or encrypted files. Both tasks run
+at startup and retry every two minutes with duplicate instances ignored.
+The redundant legacy health task is disabled after both agents start.
+
+Verify both agents run in session 0. With jobs drained, stop both tasks
+and confirm that the next timer starts new processes without a login.
+After a maintenance reboot, check for both processes before interactive
+sign-in and dispatch a targeted job through Fabric. A desktop-hosted guest
+VM has a separate lifecycle.
+
+## SSH maintenance
+
+Preserve the existing host keys, authentication policy and firewall
+scope. Check the publisher signature and release hash, test a loopback
+listener, and arrange a timed restore before changing the sshd service
+and its application-specific firewall rule. Verify a fresh authenticated
+connection with verbose SSH and check the negotiated key exchange before
+cancelling recovery. A side-by-side server requires separate servicing
+from the Windows inbox client.
+
+An SSH command can receive only the machine PATH. In a Windows cmd.exe
+remote shell use the managed location for rollout inventory.
+
+```bat
+powershell -NoProfile -Command "(Get-FileHash (Join-Path $env:LOCALAPPDATA 'MNCS-Gen10\bin\mncs-gen10.exe')).Hash"
+```
+
+Keep the actual Fabric check independent by invoking mncs-gen10 by name.
+
+## Historical Python worker layout
+
+The following describes the retired launcher for migration reference.
+
+### Installed layout
 
 For the default worker, the layout is:
 
@@ -27,7 +69,7 @@ The installer no longer copies itself into `launcher`. A previous
 `launcher/Install-FabricWorker.ps1` is removed by the canonical installer; run
 future installation, update, and repair operations from the repository path.
 
-## Lifecycle
+### Lifecycle
 
 Run PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy Bypass` when
 automating. The installer is current-user scoped and uses a Scheduled Task
@@ -53,7 +95,7 @@ waits for the listener to close, and then verifies the replacement is healthy.
 Uninstall removes the task and generated launcher artifacts but preserves
 operator data and identity material.
 
-## Scheduled Task architecture
+### Scheduled Task architecture
 
 `MNCS-Fabric-Worker` has exactly one trigger: `AtLogOn` for the current user.
 It can also be started explicitly with `Start-ScheduledTask`; manual startup is
@@ -66,7 +108,7 @@ The old `MNCS-Fabric-Worker-Watch` task is retired. A time trigger with
 `Repetition.Interval=PT1M` repeatedly attempted to start a second worker and
 recorded exit code 1 when the existing worker already owned port 7443.
 
-## Python process model
+### Python process model
 
 On Windows, a venv `python.exe` is a redirector. It can appear as a parent
 process while the base Python installation appears as its child and owns the
@@ -90,7 +132,7 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'mncs_fabri
 Get-Content C:\Users\<user>\mncs-fabric-worker\logs\worker.stderr.log -Tail 50
 ```
 
-## Repair and migration
+### Repair and migration
 
 For an existing installation, first run the repository installer with
 `-Action Repair` (or `-Start`). It synchronizes the launcher/configuration,
