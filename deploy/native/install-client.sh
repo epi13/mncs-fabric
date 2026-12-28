@@ -9,7 +9,7 @@ mkdir "$tmp/client" "$tmp/control"
 git -C "$fabric" archive 6c5c7a6957015d2679f5d2e52ef0d572d9aa1d0f pyproject.toml LICENSE README.md src | tar -x -C "$tmp/client"
 case ${1:-} in
     --control)
-        git -C "$control" archive dfcf14bc5da48ac020af2be46e745717da3f3c0a pyproject.toml LICENSE README.md src scripts/run-tunnel.sh | tar -x -C "$tmp/control"
+        git -C "$control" archive 3391e61ade7398cf29d5123ecdd9a8846224e74b pyproject.toml LICENSE README.md src scripts/run-tunnel.sh | tar -x -C "$tmp/control"
         python="$control/.venv/bin/python"
         uv pip install --python "$python" --reinstall-package mncs-fabric --reinstall-package mncs-control-mcp "$tmp/client" "$tmp/control"
         install -Dm755 "$tmp/control/scripts/run-tunnel.sh" "$HOME/.local/share/mncs-control-mcp/run-tunnel.sh"
