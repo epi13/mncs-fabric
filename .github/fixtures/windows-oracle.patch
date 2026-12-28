@@ -1,0 +1,82 @@
+--- a/tests/test_capability_broker.py
++++ b/tests/test_capability_broker.py
+@@ -96,8 +96,8 @@
+             validate_capability_arguments("experiment-directory-management", "create", {"path": "relative/../../escape"})
+
+     def test_profiles_are_explicit_and_worker_identity_bound(self) -> None:
+-        unrestricted = build_host_privilege_profile(worker_identity="worker-03", mode="unrestricted")
+-        protected = build_host_privilege_profile(worker_identity="worker-02", mode="capability-broker")
++        unrestricted = build_host_privilege_profile(experiment_roots=[str(Path.cwd())], device_roots=[], cgroup_root=str(Path.cwd() / "cgroup"), worker_identity="worker-03", mode="unrestricted")
++        protected = build_host_privilege_profile(experiment_roots=[str(Path.cwd())], device_roots=[], cgroup_root=str(Path.cwd() / "cgroup"), worker_identity="worker-02", mode="capability-broker")
+         self.assertEqual(unrestricted["mode"], "unrestricted")
+         self.assertIn("package-management", protected["lease_required"])
+         self.assertFalse(unrestricted["automatic_leases"])
+@@ -113,6 +113,8 @@
+                 mode="capability-broker",
+                 allowed_capabilities=["package-management", "experiment-directory-management"],
+                 experiment_roots=[str(root)],
++                device_roots=[],
++                cgroup_root=str(root / "cgroup"),
+                 service_allowlist=[],
+             )
+             broker = CapabilityBroker(profile, adapter=adapter, state_path=root / "broker.jsonl")
+@@ -140,6 +142,8 @@
+                 mode="capability-broker",
+                 allowed_capabilities=["package-management", "kernel-parameter-management", "service-management", "experiment-directory-management"],
+                 experiment_roots=[str(root)],
++                device_roots=[],
++                cgroup_root=str(root / "cgroup"),
+                 service_allowlist=["fabric-worker"],
+                 automatic_leases=True,
+             )
+@@ -199,7 +203,7 @@
+         self.assertEqual(validate_capability_reconcile_result(reconcile), reconcile)
+
+     def test_linux_adapter_uses_fixed_argv(self) -> None:
+-        profile = build_host_privilege_profile(worker_identity="worker-02", mode="capability-broker", service_allowlist=["fabric-worker"])
++        profile = build_host_privilege_profile(experiment_roots=[str(Path.cwd())], device_roots=[], cgroup_root=str(Path.cwd() / "cgroup"), worker_identity="worker-02", mode="capability-broker", service_allowlist=["fabric-worker"])
+         commands: list[list[str]] = []
+
+         def runner(argv: list[str]) -> dict:
+@@ -261,7 +265,7 @@
+     def test_authenticated_worker_protocol_carries_capability_result(self) -> None:
+         with TemporaryDirectory() as directory:
+             root = Path(directory)
+-            profile = build_host_privilege_profile(worker_identity="worker-02", mode="capability-broker", allowed_capabilities=["hardware-observation"])
++            profile = build_host_privilege_profile(experiment_roots=[str(Path.cwd())], device_roots=[], cgroup_root=str(Path.cwd() / "cgroup"), worker_identity="worker-02", mode="capability-broker", allowed_capabilities=["hardware-observation"])
+             worker = LocalWorker("worker-02", root, root / "worker.jsonl", capability_broker=CapabilityBroker(profile, adapter=StatefulAdapter(), state_path=root / "broker.jsonl"))
+             client = FabricClient("controller", root / "controller.jsonl")
+             client.register_local_worker(worker)
+@@ -274,7 +278,7 @@
+             self.skipTest("Unix peer credential test requires POSIX")
+         with TemporaryDirectory() as directory:
+             root = Path(directory)
+-            profile = build_host_privilege_profile(worker_identity="worker-02", mode="capability-broker", allowed_capabilities=["hardware-observation"])
++            profile = build_host_privilege_profile(experiment_roots=[str(Path.cwd())], device_roots=[], cgroup_root=str(Path.cwd() / "cgroup"), worker_identity="worker-02", mode="capability-broker", allowed_capabilities=["hardware-observation"])
+             broker = CapabilityBroker(profile, adapter=StatefulAdapter())
+             socket_path = root / "broker.sock"
+             server = UnixCapabilityBrokerServer(broker, socket_path, allowed_uids=[os.getuid()])
+--- a/tests/test_semantic_conformance.py
++++ b/tests/test_semantic_conformance.py
+@@ -175,8 +175,8 @@
+         from mncs_fabric import inventory
+
+         with tempfile.TemporaryDirectory() as tmp:
+-            fake = Path(tmp) / "mncs"
+-            fake.write_text("#!/bin/sh\necho 'mncs 0.1.0'\n", encoding="utf-8")
++            fake = Path(tmp) / "mncs.cmd"
++            fake.write_text("@echo mncs 0.1.0\n", encoding="utf-8")
+             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+             with mock.patch.dict(os.environ, {"PATH": tmp}):
+                 record = inventory._probe_tool("mncs", ("--version",))
+@@ -202,8 +202,8 @@
+         from mncs_fabric import node
+
+         with tempfile.TemporaryDirectory() as tmp:
+-            fake = Path(tmp) / "mncs"
+-            fake.write_text("#!/bin/sh\necho 'mncs 0.1.0'\n", encoding="utf-8")
++            fake = Path(tmp) / "mncs.cmd"
++            fake.write_text("@echo mncs 0.1.0\n", encoding="utf-8")
+             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+             with mock.patch.dict(os.environ, {"PATH": tmp}):
+                 record = node.collect_node_capabilities("probe-node")

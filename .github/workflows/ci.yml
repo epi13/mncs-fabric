@@ -35,6 +35,12 @@ jobs:
       - name: Supply current policy inputs
         shell: bash
         run: cp -R ../current/mncs/. mncs/
+      # Only test data changes. The POSIX defaults are not absolute on
+      # Windows, and the PATH fixture must be a Windows executable type.
+      - name: Use native paths and an executable probe in the pinned Windows fixtures
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git apply --ignore-space-change ../current/.github/fixtures/windows-oracle.patch
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
