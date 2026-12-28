@@ -51,3 +51,22 @@ service credentials are inherited. The compiler remains optional.
 An offline Python-script job can use shutil.which("mncs-gen10") and run
 the command by name. For native tests supply both --library arguments
 using MNCS_LIBRARY_PATH and the native subdirectory of MNCS_TEST_ROOT.
+
+## Gen-10 on Linux and FreeBSD
+
+Use the compiler's `bootstrap/gen10/build-unix.sh` and install the verified
+target package as described in its README. Restart the worker after initial
+installation. The service checks /usr/local/lib/mncs-gen10 first and only
+checks ~/.local/lib/mncs-gen10 when compatibility-uncontained is configured.
+A complete installation has an executable bin/mncs-gen10, mncs-stdlib/library
+and mncs-test/native. System placement keeps the toolchain inside the
+existing read-only /usr mount. No home directory is added to Bubblewrap.
+
+Jobs can require `tool:mncs-gen10` alongside `python`. Inside an offline
+script, invoke mncs-gen10 by name with --library arguments for
+MNCS_LIBRARY_PATH and the native subdirectory of MNCS_TEST_ROOT. The
+worker sets MNCS_STDLIB_ROOT and a job-private application cache.
+Absent installations keep the original minimal PATH and advertise no
+Gen-10 capability. The capability indicates tool discovery. Verify the
+returned test classification, fallback flag and artifact hash before
+treating a run as qualified.

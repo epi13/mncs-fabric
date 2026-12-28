@@ -111,7 +111,7 @@ func execute(rid, job string, p obj) obj {
 	if runtimeOS() == "windows" {
 		env = append(env, windowsEnvironment(os.Getenv("SystemRoot"), gen10Root, dir)...)
 	} else {
-		env = append(env, "PATH=/usr/bin:/bin")
+		env = append(env, unixEnvironment(gen10Root, dir, cfg.Containment == "required")...)
 	}
 	if cfg.Containment == "required" {
 		b, e := exec.LookPath("bwrap")
