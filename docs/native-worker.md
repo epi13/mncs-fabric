@@ -35,3 +35,19 @@ Run the executable with the config path as its only argument. On systemd use a p
 This release implements existing-enrollment direct and rendezvous services, bounded content-addressed ZIP transfer, CPU placement, empty-profile readiness checks, management status and basic state changes. It executes offline plans using @python and a manifest-bound script in the bundle root, with empty environment overrides and result paths, and up to 128 KiB of retained output. The configured interpreter is probed for version and used for Python jobs. Ollama is optional. No shell or arbitrary command endpoint is provided.
 
 It does not implement fresh enrollment, GPU placement, external runtime observations, explicit challenges, custom certification profiles, maintenance actions, arbitrary executable plans or result-file collection. Unsupported commands can close the session and produce an indeterminate controller result. Treat the native record as a new format. The experimental receipt is separately hashed. The legacy Python ledger is retained and is not imported. Use the controller's existing request history when migrating. Storage for reservations, results and bundles requires operator monitoring.
+
+## Gen-10 on Windows
+
+Install the pinned CLI as the scheduled-task user with the compiler's
+`bootstrap/gen10/install-windows.ps1`. Restart both direct and reverse
+workers after installation. The Windows worker checks for
+`%LOCALAPPDATA%\MNCS-Gen10\bin\mncs-gen10.exe` at startup. If installed,
+the fleet advertises `tool:mncs-gen10`, and the worker adds the dedicated
+bin directory ahead of the Windows system directories for child processes.
+It passes MNCS_LIBRARY_PATH, MNCS_STDLIB_ROOT and MNCS_TEST_ROOT explicitly.
+The application cache is private to each job. No complete user PATH or
+service credentials are inherited. The compiler remains optional.
+
+An offline Python-script job can use shutil.which("mncs-gen10") and run
+the command by name. For native tests supply both --library arguments
+using MNCS_LIBRARY_PATH and the native subdirectory of MNCS_TEST_ROOT.
