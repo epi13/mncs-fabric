@@ -38,6 +38,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # The pinned Bubblewrap provider mounts sys.prefix at /runtime and
+      # clears the environment. Hosted Python normally relies on an absolute
+      # LD_LIBRARY_PATH outside that mount. Only patch a disposable copy.
+      - name: Prepare relocatable Python for the offline confinement test
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --target "$RUNNER_TEMP/elf" patchelf==0.17.2.4
+          runtime="$RUNNER_TEMP/oracle-python"
+          mkdir "$runtime"
+          cp -a "$pythonLocation/." "$runtime/"
+          binary=$(realpath "$runtime/bin/python")
+          [[ "$binary" == "$runtime/bin/"* ]]
+          "$RUNNER_TEMP/elf/bin/patchelf" --set-rpath '$ORIGIN/../lib' "$binary"
+          env -u LD_LIBRARY_PATH "$binary" -c 'import sys, socket; print(sys.prefix)'
+          echo "$runtime/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=" >> "$GITHUB_ENV"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e .
       - run: python -m unittest discover -s tests -v
