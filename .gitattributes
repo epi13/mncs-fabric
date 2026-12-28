@@ -3,3 +3,6 @@
 # Execution-bundle members are content-addressed bytes. Never let a platform
 # checkout normalize their line endings or otherwise change their identity.
 examples/**/bundle/** -text
+
+# Git applies these diffs to normalized index blobs on all runner platforms.
+.github/fixtures/*.patch text eol=lf

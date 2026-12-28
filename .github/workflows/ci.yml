@@ -40,7 +40,7 @@ jobs:
       - name: Use native paths and an executable probe in the pinned Windows fixtures
         if: runner.os == 'Windows'
         shell: bash
-        run: git apply --ignore-space-change ../current/.github/fixtures/windows-oracle.patch
+        run: git apply --index ../current/.github/fixtures/windows-oracle.patch
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
