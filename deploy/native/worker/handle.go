@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 var node obj
 var pythonID string
+var gen10Root string
 
 func initHost() {
 	self, e := os.Executable()
@@ -19,6 +21,12 @@ func initHost() {
 	for _, k := range []string{"go", "gcc", "clang", "git", "cmake", "make", "bwrap", "nvidia-smi", "ollama", "mncs"} {
 		if p, e := exec.LookPath(k); e == nil {
 			tools[k] = p
+		}
+	}
+	if runtime.GOOS == "windows" {
+		gen10Root = windowsGen10(os.Getenv("LOCALAPPDATA"))
+		if gen10Root != "" {
+			tools["mncs-gen10"] = filepath.Join(gen10Root, "bin", "mncs-gen10.exe")
 		}
 	}
 	arch := runtime.GOARCH

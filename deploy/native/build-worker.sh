@@ -16,5 +16,5 @@ export CGO_ENABLED=0 GO111MODULE=on GOWORK=off
 printf "module mncs.local/fabric/worker\n\ngo 1.22\n" >go.mod
 go test .
 for target in linux-amd64 linux-arm64 freebsd-amd64 windows-amd64; do
-    GOOS=${target%-*} GOARCH=${target#*-} go build -trimpath -ldflags '-s -w' -o "$out/$target" .
+    GOOS=${target%-*} GOARCH=${target#*-} go build -buildvcs=false -trimpath -ldflags '-s -w' -o "$out/$target" .
 done

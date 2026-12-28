@@ -44,7 +44,7 @@ func (c *capture) report() obj {
 }
 func capabilities(a any) {
 	for _, k := range a.([]any) {
-		check(k == "python" && cfg.Python != "" || k == "os."+runtimeOS() || k == "arch."+str(node["architecture"]))
+		check(k == "tool:mncs-gen10" && gen10Root != "" || k == "python" && cfg.Python != "" || k == "os."+runtimeOS() || k == "arch."+str(node["architecture"]))
 	}
 }
 func runtimeOS() string { return str(node["os"]) }
@@ -107,9 +107,11 @@ func execute(rid, job string, p obj) obj {
 	}
 	check(len(args) >= 2 && args[0] == "@python" && cfg.Python != "" && strings.HasSuffix(args[1], ".py") && !strings.HasPrefix(args[1], "-") && seen[args[1]] && id(read(cfg.Python)) == pythonID)
 	args[0] = cfg.Python
-	env := []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1", "HOME=" + dir, "TMPDIR=" + dir}
+	env := []string{"LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1", "HOME=" + dir, "TMPDIR=" + dir}
 	if runtimeOS() == "windows" {
-		env = append(env, "SystemRoot="+os.Getenv("SystemRoot"), "TEMP="+dir, "TMP="+dir)
+		env = append(env, windowsEnvironment(os.Getenv("SystemRoot"), gen10Root, dir)...)
+	} else {
+		env = append(env, "PATH=/usr/bin:/bin")
 	}
 	if cfg.Containment == "required" {
 		b, e := exec.LookPath("bwrap")
