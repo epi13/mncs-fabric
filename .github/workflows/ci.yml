@@ -10,6 +10,10 @@ permissions:
 
 jobs:
   test:
+    name: Policy compatibility (${{ matrix.os }}, Python ${{ matrix.python }})
+    defaults:
+      run:
+        working-directory: oracle
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +22,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: current
+          persist-credentials: false
+      # Keep the deleted CLI/tests isolated. Always overlay the current
+      # policy modules and fixtures before exercising the old consumer.
+      - uses: actions/checkout@v4
+        with:
+          ref: feecfaa84e1291566ccb6689975fe94933569c0b
+          path: oracle
+          persist-credentials: false
+      - name: Supply current policy inputs
+        shell: bash
+        run: cp -R ../current/mncs/. mncs/
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -32,3 +49,80 @@ jobs:
       - run: mncs-fabric record verify build/example-record.json
       - run: mncs-fabric reconcile build/example-record.json --output build/example-cohort.json
       - run: mncs-fabric record verify build/example-cohort.json
+
+  native:
+    name: Registered native Fabric suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mncs-fabric
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: mncs-language
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-platform
+          ref: 06f8f942daeedab33c81782cc86675c6f3113d23
+          path: mncs-platform
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-environment
+          ref: 8b5c9959af666e4ec03d3c6279dc5d111376eb7f
+          path: mncs-environment
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-stdlib
+          ref: f04c01fb8b7729b1fd00b4419b462c411f2c4413
+          path: mncs-stdlib
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-test
+          ref: 303f4ace7d9d4821dfb27247f78131b4fd6ef0ac
+          path: mncs-test
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-forge
+          ref: 782e34994cc5dd37e3697a60311ebb66942c4e16
+          path: mncs-forge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-vm
+          ref: ca2666682315892c5f38ec2b9f04093af2e60111
+          path: mncs-vm
+          persist-credentials: false
+      - run: cargo build --locked --manifest-path mncs-language/Cargo.toml -p mncs-cli
+      - name: Verify registration, reject path injection and execute the pinned source suites
+        working-directory: mncs-fabric
+        run: |
+          set -euo pipefail
+          cli="$GITHUB_WORKSPACE/mncs-language/target/debug/mncs"
+          export PATH="$RUNNER_TEMP:/usr/local/bin:/usr/bin:/bin"
+          ln -s "$cli" "$RUNNER_TEMP/mncs-gen10"
+          mapfile -t entry < <(jq -r '.contracts.tests[] | select(.test == "fabric-tests") | .command.argv[]' .mncs/project.json)
+          test "${entry[-1]}" = all
+          unset 'entry[-1]'
+          "${entry[@]}" list > "$RUNNER_TEMP/list"
+          git ls-files 'tests/native/*.mncs' | diff -u - "$RUNNER_TEMP/list"
+          test -s "$RUNNER_TEMP/list"
+          if "${entry[@]}" ../agent_tests.mncs 2> "$RUNNER_TEMP/refused"; then exit 1; else test "$?" = 2; fi
+          grep -F 'expected all or list' "$RUNNER_TEMP/refused"
+          # The hosted runner has pinned sibling sources, without a registered
+          # Platform main or a managed user session. Execute each listed source.
+          libs=(--library src --library ../mncs-platform/src --library ../mncs-environment/src
+                --library ../mncs-environment/native --library ../mncs-forge/src --library ../mncs-vm/src
+                --library ../mncs-stdlib/library --library ../mncs-test/native)
+          while IFS= read -r suite; do
+            "$cli" test "$suite" "${libs[@]}" --step-budget 20000000 --no-elaboration-cache --format json > "$RUNNER_TEMP/result"
+            jq -e '.verdict=="PASS" and .summary.passed>0 and .summary.passed==.selection.available_test_count and .execution.fallback==false' "$RUNNER_TEMP/result"
+          done < "$RUNNER_TEMP/list"

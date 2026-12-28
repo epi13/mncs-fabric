@@ -1,7 +1,7 @@
 {
  "schema_version": "mncs-family.repository-manifest/v0alpha1",
  "repository": "mncs-fabric",
- "revision": 4,
+ "revision": 5,
  "manifest_location": "in-repository",
  "authority": {
   "note": "Fabric owns bounded execution, artifact manifests, capability observations, and cross-host reconciliation; it does not define MNCS, issue conformance, evaluate independently, or establish protected custody."
@@ -14,7 +14,7 @@
     "kind": "execution-substrate",
     "stability": "experimental",
     "fingerprint_sources": [
-     "src/mncs_fabric/"
+     "src/fabric/"
     ]
    }
   ],
@@ -28,18 +28,31 @@
     "obligation": "self",
     "command": {
      "argv": [
-      "python",
-      "-m",
-      "unittest",
-      "discover",
-      "-s",
-      "tests"
+      "mncs-gen10",
+      "run-app",
+      "apps/verify.json",
+      "--no-cache",
+      "--library",
+      "../mncs-environment/src",
+      "--library",
+      "../mncs-stdlib/library",
+      "--grant-process",
+      "git=git",
+      "--grant-process",
+      "compiler=mncs-gen10",
+      "--step-budget",
+      "20000000",
+      "--",
+      "all"
      ],
-     "timeout_seconds": 600,
-     "environment": {
-      "PYTHONPATH": "src"
-     }
-    }
+     "timeout_seconds": 600
+    },
+    "invalidation_dependencies": [
+     "apps/verify.json",
+     "programs/verify.mncs",
+     "tests/native/",
+     "src/fabric/"
+    ]
    }
   ]
  },

@@ -26,7 +26,20 @@ jobs:
       required-checks: project-tests
       boundary: fabric-mncs-checks
       fail-on-unknown: true
-      project-command: python3 -m pip install --quiet -e . && python3 scripts/mncs-project-check.py --output .mncs/project-check.json
+      # Preserve the bounded policy oracle without restoring deleted host
+      # sources to main. A subshell keeps the evidence path in the caller.
+      project-command: |
+        (
+          set -euo pipefail
+          ref=feecfaa84e1291566ccb6689975fe94933569c0b
+          git fetch --depth=1 origin "$ref"
+          oracle=$(mktemp -d)
+          git archive "$ref" | tar -x -C "$oracle"
+          cp -R mncs/. "$oracle/mncs/"
+          receipt="$PWD/.mncs/project-check.json"
+          cd "$oracle"
+          PYTHONPATH=src python3 scripts/mncs-project-check.py --output "$receipt"
+        )
       project-check-id: project-tests
       project-provider: mncs-fabric-project
       project-result-file: .mncs/project-check.json

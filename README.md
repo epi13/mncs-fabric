@@ -10,7 +10,7 @@
 MNCS Fabric is an experimental, operator-controlled execution and evidence fabric for the MNCS family: bounded local execution, content-addressed artifact manifests, host capability records, raw execution records, and deterministic cross-host reconciliation.
 
 ```bash
-python -m unittest discover -s tests
+mncs-gen10 run-app apps/verify.json --no-cache --library ../mncs-environment/src --library ../mncs-stdlib/library --grant-process git=git --grant-process compiler=mncs-gen10 --step-budget 20000000 -- all
 ```
 
 Declared capabilities (declarations do not establish execution health):

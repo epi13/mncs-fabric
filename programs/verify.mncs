@@ -1,0 +1,135 @@
+mncs 0.19;
+
+// Run only repository-owned suites. Reuse Environment's checked Platform
+// checkout and result admission, with no shell or glob.
+module mncs.fabric.verify.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.environment.platform_checkout.v1 as platform;
+
+fn request(ctx: app.ApplicationContext, program: [byte; up_to 1024],
+           args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessRequest) {
+    let env: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program, argv: args, argv_count: args.len, current_dir: ctx.current_dir,
+        environment: [env], environment_count: 1,
+        resources: proc.ProcessResourceEnvelope {
+            memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0
+        },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 120000
+    };
+    if ctx.environment_count == 1 { return req; }
+    let runtime: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
+    return proc.ProcessRequest { ..req, environment: [env, runtime], environment_count: 2 };
+}
+
+fn complete(r: proc.ProcessResult) -> (result: bool) {
+    return r.has_exit_code && r.exit_code == 0 && r.success && !r.timed_out
+        && !r.stdout_truncated && !r.stderr_truncated;
+}
+
+// The Environment launcher owns Git admission. Query the fixed source
+// operation only. Its read-only result is the selected src directory.
+fn resolve(ctx: app.ApplicationContext) -> (result: proc.ProcessResult)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    return process_run(request(ctx, [109,110,99,115,45,103,101,110,49,48], [
+        [114,117,110,45,97,112,112], [46,46,47,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,47,97,112,112,115,47,112,108,97,116,102,111,114,109,45,118,101,114,105,102,121,46,106,115,111,110],
+        [45,45,110,111,45,99,97,99,104,101], [45,45,108,105,98,114,97,114,121], [46,46,47,109,110,99,115,45,115,116,100,108,105,98,47,108,105,98,114,97,114,121],
+        [45,45,103,114,97,110,116,45,112,114,111,99,101,115,115], [103,105,116,61,103,105,116], [45,45,103,114,97,110,116,45,112,114,111,99,101,115,115], [99,111,109,112,105,108,101,114,61,109,110,99,115,45,103,101,110,49,48],
+        [45,45,115,116,101,112,45,98,117,100,103,101,116], [50,48,48,48,48,48,48,48], [45,45], [115,111,117,114,99,101]
+    ]));
+}
+
+// Bind both source observations to the same commit. Git's short-lived
+// unit may disappear before readiness is observed. Only repeat inconclusive
+// zero-exit observations, never the compiler or any failed command.
+fn revision(ctx: app.ApplicationContext, path: [byte; up_to 1024]) -> (result: [byte; up_to 1024])
+    capability git
+    effect process_run authorized_by git
+{
+    // git --no-optional-locks -C <src> status --porcelain=v2 --branch --no-ahead-behind -- platform
+    let query: proc.ProcessRequest = proc.ProcessRequest {
+        ..request(ctx, [103,105,116], [[45,45,110,111,45,111,112,116,105,111,110,97,108,45,108,111,99,107,115], [45,67], path, [115,116,97,116,117,115], [45,45,112,111,114,99,101,108,97,105,110,61,118,50], [45,45,98,114,97,110,99,104], [45,45,110,111,45,97,104,101,97,100,45,98,101,104,105,110,100], [45,45], [112,108,97,116,102,111,114,109]]), deadline_ms: 5000
+    };
+    iterate k up_to 64 carrying value: [byte; up_to 1024] = [] {
+        let answer: proc.ProcessResult = process_run(query);
+        if complete(answer) { return answer.stdout; }
+        if !answer.has_exit_code || answer.exit_code != 0 || answer.timed_out
+            || answer.stdout_truncated || answer.stderr_truncated { return []; }
+        next value = [];
+    }
+    return value;
+}
+
+fn run(ctx: app.ApplicationContext, source: [byte; up_to 1024], lib: [byte; up_to 1024]) -> (result: proc.ProcessResult)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    let flag: [byte; up_to 1024] = [45,45,108,105,98,114,97,114,121];
+    return process_run(request(ctx, [109,110,99,115,45,103,101,110,49,48], [
+        [116,101,115,116], source, flag, [115,114,99], flag, lib,
+        flag, [46,46,47,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,47,115,114,99], flag, [46,46,47,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,47,110,97,116,105,118,101],
+        flag, [46,46,47,109,110,99,115,45,102,111,114,103,101,47,115,114,99], flag, [46,46,47,109,110,99,115,45,118,109,47,115,114,99],
+        flag, [46,46,47,109,110,99,115,45,115,116,100,108,105,98,47,108,105,98,114,97,114,121], flag, [46,46,47,109,110,99,115,45,116,101,115,116,47,110,97,116,105,118,101],
+        [45,45,115,116,101,112,45,98,117,100,103,101,116], [50,48,48,48,48,48,48,48], [45,45,110,111,45,101,108,97,98,111,114,97,116,105,111,110,45,99,97,99,104,101], [45,45,102,111,114,109,97,116], [116,101,120,116]
+    ]));
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability git capability compiler
+    effect process_run authorized_by git
+    effect process_run authorized_by compiler
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 1 || ctx.environment_count == 0 || ctx.environment_count > 2 {
+        return app.failure([101,120,112,101,99,116,101,100,32,97,108,108,32,111,114,32,108,105,115,116,32,97,110,100,32,80,65,84,72], 2);
+    }
+    // Fixed suite identities in the same order as tests/native.
+    let sources: [[byte; up_to 1024]; 9] = [
+        // tests/native/agent_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,97,103,101,110,116,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/artifact_verification_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,97,114,116,105,102,97,99,116,95,118,101,114,105,102,105,99,97,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/controller_service_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,99,111,110,116,114,111,108,108,101,114,95,115,101,114,118,105,99,101,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/lifecycle_recovery_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,108,105,102,101,99,121,99,108,101,95,114,101,99,111,118,101,114,121,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/orchestrator_integration_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,111,114,99,104,101,115,116,114,97,116,111,114,95,105,110,116,101,103,114,97,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/service_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,115,101,114,118,105,99,101,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/socket_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,115,111,99,107,101,116,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/worker_bytecode_execution_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,119,111,114,107,101,114,95,98,121,116,101,99,111,100,101,95,101,120,101,99,117,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/worker_placement_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,119,111,114,107,101,114,95,112,108,97,99,101,109,101,110,116,95,116,101,115,116,115,46,109,110,99,115]
+    ];
+    if ctx.argv[0] == [108,105,115,116] {
+        iterate j over sources carrying inventory: [byte; up_to 1024] = [] {
+            next inventory = platform.join(inventory, platform.join(sources[j], [10]));
+        }
+        return app.success(inventory);
+    }
+    if ctx.argv[0] != [97,108,108] { return app.failure([101,120,112,101,99,116,101,100,32,97,108,108,32,111,114,32,108,105,115,116], 2); }
+    let selected: proc.ProcessResult = resolve(ctx);
+    if !complete(selected) || selected.stdout.len == 0 { return app.ApplicationExit { stdout: [], stderr: selected.stderr, exit_code: 3 }; }
+    let lib: [byte; up_to 1024] = selected.stdout;
+    let before: [byte; up_to 1024] = revision(ctx, lib);
+    if before.len == 0 { return app.failure([80,108,97,116,102,111,114,109,32,114,101,118,105,115,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101], 3); }
+    iterate i over sources carrying report: [byte; up_to 1024] = [] {
+        let r: proc.ProcessResult = run(ctx, sources[i], lib);
+        if !complete(r) || !platform.test_passed(r.stdout) {
+            return app.ApplicationExit { stdout: r.stdout, stderr: sources[i], exit_code: 4 };
+        }
+        next report = platform.join(report, platform.join(sources[i], [10]));
+    }
+    let checked: proc.ProcessResult = resolve(ctx);
+    if !complete(checked) || selected.stdout != checked.stdout || revision(ctx, lib) != before {
+        return app.failure([80,108,97,116,102,111,114,109,32,99,104,97,110,103,101,100,32,100,117,114,105,110,103,32,118,101,114,105,102,105,99,97,116,105,111,110], 5);
+    }
+    return app.success(platform.join([80,65,83,83,10], report));
+}

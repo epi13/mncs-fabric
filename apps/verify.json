@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.verify",
+  "source": "../programs/verify.mncs",
+  "module": "mncs.fabric.verify.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["../programs"],
+  "environment_keys": ["PATH", "XDG_RUNTIME_DIR"],
+  "required_capabilities": ["git", "compiler"]
+}

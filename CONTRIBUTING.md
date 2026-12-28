@@ -4,13 +4,26 @@ MNCS Fabric is experimental and changes to execution, identity, evidence, or sta
 
 ## Development
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-python -m unittest discover -s tests -v
-python -m compileall -q src
-```
+Use the registered `fabric-tests` command from the [project entry](README.md#project-entry).
+It runs nine fixed native suites, including the worker bytecode and controller
+integration checks. Replace the final `all` with `list` to inspect the inventory
+without launching a child. The launcher rejects file paths and unknown selectors.
+Add new suites to `programs/verify.mncs` with their tests. CI compares the
+native inventory against tracked sources and rejects empty test results.
+
+Use sibling checkouts of mncs-environment, mncs-platform, mncs-forge, mncs-vm,
+mncs-stdlib and mncs-test. The managed route needs Git, mncs-gen10, a supported
+process provider and a PATH that fits the application context (1024 bytes).
+Environment selects the registered clean Platform main. Fabric checks its path
+and Git branch observation again after the suite. A failure leaves the source
+name on stderr. To inspect a single failed test, run its source with the
+fixed libraries and step budget shown in the native CI job.
+
+The Python compatibility jobs use the final pre-conversion harness at
+`feecfaa84e1291566ccb6689975fe94933569c0b` with the current policy corpus.
+Their scope is legacy consumer compatibility. The registered native checks
+exercise current Fabric source. Python discovery at the repository root
+no longer enumerates that source.
 
 ## Required invariants
 
