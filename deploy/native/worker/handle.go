@@ -28,6 +28,11 @@ func initHost() {
 		if gen10Root != "" {
 			tools["mncs-gen10"] = filepath.Join(gen10Root, "bin", "mncs-gen10.exe")
 		}
+	} else {
+		gen10Root = unixGen10("/usr/local/lib/mncs-gen10", os.Getenv("HOME"), cfg.Containment == "required")
+		if gen10Root != "" {
+			tools["mncs-gen10"] = filepath.Join(gen10Root, "bin", "mncs-gen10")
+		}
 	}
 	arch := runtime.GOARCH
 	if arch == "amd64" {

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,5 +27,38 @@ func TestWorkerPath(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(windowsEnvironment(local, "", t.TempDir()), "\n"), "MNCS_") {
 		t.Fatal("unexpected toolchain")
+	}
+}
+
+func TestUnixToolchainVisibility(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix execute permissions")
+	}
+	home := t.TempDir()
+	system := filepath.Join(home, "system")
+	personal := filepath.Join(home, ".local", "lib", "mncs-gen10")
+	for _, root := range []string{personal, system} {
+		for _, dir := range []string{"bin", "mncs-stdlib/library", "mncs-test/native"} {
+			must(os.MkdirAll(filepath.Join(root, dir), 0755))
+		}
+		cli := filepath.Join(root, "bin", "mncs-gen10")
+		must(os.WriteFile(cli, []byte("fixture"), 0644))
+		if unixGen10(system, home, true) != "" {
+			t.Fatal("advertised inaccessible compiler")
+		}
+		must(os.Chmod(cli, 0755))
+		if unixGen10(system, home, false) != root {
+			t.Fatal("wrong installation precedence")
+		}
+	}
+	if unixGen10(system, home, true) != system {
+		t.Fatal("system compiler missing")
+	}
+	env := strings.Join(unixEnvironment("/usr/local/lib/mncs-gen10", home, true), "\n")
+	if strings.Contains(env, home) || !strings.Contains(env, "PATH=/usr/local/lib/mncs-gen10/bin:/usr/bin:/bin") || !strings.Contains(env, "=/work/.mncs-cache") {
+		t.Fatal(env)
+	}
+	if got := unixEnvironment("", home, false); len(got) != 1 || got[0] != "PATH=/usr/bin:/bin" {
+		t.Fatal(got)
 	}
 }
