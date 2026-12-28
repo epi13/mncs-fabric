@@ -146,3 +146,22 @@ The native controller advertises compatibility with client 0.2.0a31.
 The service status exposes only supported operations and the 131072-byte
 output ceiling. Control checks the advertised capabilities and bounds
 the plan before calculating the job identity.
+
+### Recovery and native pytest
+
+Use the Linux reactor from mncs-compiler 889154d or a descendant containing
+its transaction recovery change. With the installed compatibility Python,
+run `python deploy/native/check-recovery.py /absolute/path/to/native-controller`
+before installing a new actor. This limits WAL writes in a disposable child,
+checks the nonzero exit and verifies the same database after restart.
+The systemd drop-in spaces automatic retries by 15 seconds. Inspect the
+journal for the extended SQLite result and OS errno. Investigate recurring
+storage errors on the host. Keep the database and WAL together and use
+SQLite's online backup API. Boot clears transient links, preserves generation
+floors and leaves interrupted executions uncertain. Never retry those blindly.
+
+The pinned Control client stages a reserved root file named
+`_mncs_pytest.py` for native pytest jobs. Keep that name free. The manifest
+and archive cover the runner and the tests. Pass relative test paths as
+arguments and ensure pytest is installed in the worker's configured Python.
+Verify the returned worker, EXECUTED disposition, exit status and test output.
