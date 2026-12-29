@@ -18,7 +18,9 @@ fn request(ctx: app.ApplicationContext, program: [byte; up_to 1024],
             memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0
         },
         stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
-        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 120000
+        stdout_limit: 1024, stderr_limit: 1024,
+        // Cold native suites can exceed two minutes. Keep discovery at its prior limit.
+        deadline_ms: select(args.len > 0 && args[0] == [116,101,115,116],300000,120000)
     };
     if ctx.environment_count == 1 { return req; }
     let runtime: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
@@ -88,13 +90,15 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         return app.failure([101,120,112,101,99,116,101,100,32,97,108,108,32,111,114,32,108,105,115,116,32,97,110,100,32,80,65,84,72], 2);
     }
     // Fixed suite identities in the same order as tests/native.
-    let sources: [[byte; up_to 1024]; 9] = [
+    let sources: [[byte; up_to 1024]; 11] = [
         // tests/native/agent_tests.mncs
         [116,101,115,116,115,47,110,97,116,105,118,101,47,97,103,101,110,116,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/artifact_verification_tests.mncs
         [116,101,115,116,115,47,110,97,116,105,118,101,47,97,114,116,105,102,97,99,116,95,118,101,114,105,102,105,99,97,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/controller_service_tests.mncs
         [116,101,115,116,115,47,110,97,116,105,118,101,47,99,111,110,116,114,111,108,108,101,114,95,115,101,114,118,105,99,101,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/foreground_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,102,111,114,101,103,114,111,117,110,100,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/lifecycle_recovery_tests.mncs
         [116,101,115,116,115,47,110,97,116,105,118,101,47,108,105,102,101,99,121,99,108,101,95,114,101,99,111,118,101,114,121,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/orchestrator_integration_tests.mncs
@@ -103,6 +107,8 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         [116,101,115,116,115,47,110,97,116,105,118,101,47,115,101,114,118,105,99,101,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/socket_tests.mncs
         [116,101,115,116,115,47,110,97,116,105,118,101,47,115,111,99,107,101,116,95,116,101,115,116,115,46,109,110,99,115],
+        // tests/native/win_evidence_tests.mncs
+        [116,101,115,116,115,47,110,97,116,105,118,101,47,119,105,110,95,101,118,105,100,101,110,99,101,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/worker_bytecode_execution_tests.mncs
         [116,101,115,116,115,47,110,97,116,105,118,101,47,119,111,114,107,101,114,95,98,121,116,101,99,111,100,101,95,101,120,101,99,117,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115],
         // tests/native/worker_placement_tests.mncs

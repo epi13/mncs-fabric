@@ -1,0 +1,73 @@
+mncs 0.19;
+module mncs.fabric.foreground.v1;
+
+use mncs.fabric.agent.v1 as agent;
+use mncs.fabric.win_evidence.v1 as evidence;
+
+// Only the authenticated controller supplies this binding. The inventory
+// digest covers the descriptor, paths, bytes, launch arguments and grants.
+// The job digest additionally binds the worker, provider and time limits.
+record Binding {
+    job: [byte;32], inventory: [byte;32], compiler: [byte;32], provider: [byte;32],
+    files: u64, bytes: u64, lease: u64, expires: u64
+}
+
+// Constructed by transport from the current enrolled peer, never the guest.
+record Peer {
+    name: [byte; up_to 64], authenticated: bool, ready: bool,
+    current: bool, private_v1: bool, compiler: [byte;32], provider: [byte;32]
+}
+
+fn eligible(b: Binding, peer: Peer, now: u64) -> (result: bool) {
+    let empty: [byte;32] = [0;32];
+    return peer.authenticated && peer.ready && peer.current && peer.private_v1
+        && peer.name == [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115]
+        && b.compiler != empty && b.compiler == peer.compiler
+        && b.provider != empty && b.provider == peer.provider
+        && b.inventory != empty && b.job != empty && b.lease != 0
+        && b.files > 0 && b.files <= 64 && b.bytes >= b.files && b.bytes <= 1048576
+        && now > 0 && now < b.expires && b.expires -% now <= 1200;
+}
+
+// 0 refuse, 1 transfer, 2 recover a committed result, 3 indeterminate.
+// A reservation without a receipt must never cause automatic resubmission.
+fn route(b: Binding, peer: Peer, now: u64, phase: u64) -> (result: u64) {
+    if !peer.authenticated || peer.name != [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115] { return 0; }
+    if phase == 1 { return 3; }
+    if phase == 2 { return 2; }
+    if phase != 0 || !eligible(b,peer,now) { return 0; }
+    return 1;
+}
+
+// Observations from the trusted stager after all entry hashes, regular file
+// types and unique normalized destinations have been checked against the pin.
+record Staged {
+    inventory: [byte;32], files: u64, bytes: u64, verified: bool, fresh_scratch: bool
+}
+
+// Called only on the winning atomic reservation. The host maps action 1 to
+// the fixed provider with no caller arguments. No script fallback exists.
+fn launch(b: Binding, peer: Peer, now: u64, s: Staged,
+          reserved_job: [byte;32], won: bool) -> (result: u64) {
+    if !won || reserved_job != b.job || !eligible(b,peer,now)
+        || !s.verified || !s.fresh_scratch || s.inventory != b.inventory
+        || s.files != b.files || s.bytes != b.bytes { return 0; }
+    return agent.step(6,0,1,1,b.expires -% now,952);
+}
+
+record Receipt {
+    job: [byte;32], lease: u64, authenticated: bool, worker: [byte; up_to 64],
+    completed: u64, exited: bool, status: u64, timed_out: bool, truncated: bool,
+    observation: [byte; up_to 1024], note: [byte; up_to 1024]
+}
+
+// The receipt signature must cover both the record and the complete
+// independently read file. Neither the guest nor the 952 bytes confer trust.
+fn accepted(b: Binding, r: Receipt) -> (result: bool) {
+    let empty: [byte;32] = [0;32];
+    return r.authenticated && r.worker == [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115]
+        && b.job != empty && r.job == b.job && r.lease == b.lease && b.lease != 0
+        && r.completed > 0 && r.completed <= b.expires
+        && r.exited && r.status == 0 && !r.timed_out && !r.truncated
+        && r.note == [72,101,108,108,111,32,119,111,114,108,100,33] && evidence.check(r.observation,b.lease);
+}

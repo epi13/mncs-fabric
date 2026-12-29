@@ -164,3 +164,36 @@ Replay the checker above with each captured record from
 sync-failed.bin and exit 0 for saved.bin. Both records came from isolated
 pinned SSH qualification. Neither carries a Fabric job identity. No service
 or installed compiler was replaced.
+
+### Native admission for the private foreground operation
+
+[Foreground policy](../src/fabric/foreground.mncs) implements the decisions
+for a single fixed mncs-write operation. It is not an advertised capability
+of worker 0.3.0-native.1. There is no fallback to a script or a shared TTY.
+
+1. The controller pins the inventory bytes and the exact file and byte
+   counts. It must validate the fixed launch profile and bind those pins,
+   collamore02-windows, provider and compiler digests, a unique lease and
+   the absolute expiry to the authenticated job identity. Digests are 32
+   raw bytes. Times are seconds on the same trusted clock.
+2. Supply the current enrolled peer and the reservation phase looked up by
+   that exact authenticated job identity. Never decode authority flags from
+   guest data. Only a fresh explicitly advertised private_v1 provider with
+   matching binaries can receive a new transfer. The outer bounds are 64
+   regular files, 1 MiB decoded and 1,200 seconds. Inventory pins may be
+   tighter. A prior uncommitted reservation remains indeterminate. A
+   committed one permits result lookup only.
+3. Stage in a new private root. Reject links, path aliases, extra entries,
+   traversal and digest mismatches. The winning atomic reservation alone
+   may request launch. Recheck the peer and staging observations immediately
+   before launching the fixed provider. Enforce the remaining deadline on
+   the entire job and retain the reservation through cancellation.
+4. Authenticate the receipt including its job, worker, lease, completion
+   time, provider status, observation and complete independently read note.
+   Run accepted against the original binding before publishing success.
+   An observation replayed through check-console alone has no such authority.
+
+The policy depends on trusted transport, staging and reservation observations.
+The current Control adapter rejects run-app before transfer and the deployed
+worker only accepts a verified Python entry. Neither is modified by this
+policy. Both need to negotiate the operation before enabling dispatch.

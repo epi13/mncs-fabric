@@ -2,6 +2,7 @@ mncs 0.19;
 module mncs.fabric.tests.win_evidence;
 use mncs.test.assertions;
 use mncs.test.suite;
+use mncs.fabric.foreground.v1 as fg;
 use mncs.fabric.win_evidence.v1 as ev;
 
 fn put(b: [byte;952], off: u64, s: [byte; up_to 80]) -> (result: [byte;952]) {
@@ -32,4 +33,23 @@ test stale_or_mismatched() -> (result: TestResult) {
         && !ev.check(replace(b,84,7),9) && !ev.check(replace(b,16,5),9)
         && !ev.check(replace(b,285,48),9) && !ev.check(replace(b,340,32),9)
         && !ev.check(replace(b,456,0),9) && !ev.check(replace(b,51,0),9),33002));
+}
+
+test receipt_must_match_authenticated_job_and_file() -> (result: TestResult) {
+    let b: fg.Binding = fg.Binding { job: [1;32], inventory: [2;32], compiler: [3;32],
+        provider: [4;32], files: 32, bytes: 221009, lease: 9, expires: 1300 };
+    let r: fg.Receipt = fg.Receipt { job: b.job, lease: 9, authenticated: true,
+        worker: [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115], completed: 1200, exited: true, status: 0,
+        timed_out: false, truncated: false, observation: fixture(), note: [72,101,108,108,111,32,119,111,114,108,100,33] };
+    return from_assertion(equals_bool(true,fg.accepted(b,r)
+        && !fg.accepted(b,fg.Receipt { ..r, authenticated: false })
+        && !fg.accepted(b,fg.Receipt { ..r, job: b.inventory })
+        && !fg.accepted(b,fg.Receipt { ..r, lease: 10 })
+        && !fg.accepted(b,fg.Receipt { ..r, worker: [99,111,108,108,97,109,111,114,101,48,50,45,97,108,112,105,110,101] })
+        && !fg.accepted(b,fg.Receipt { ..r, completed: 1301 })
+        && !fg.accepted(b,fg.Receipt { ..r, status: 51 })
+        && !fg.accepted(b,fg.Receipt { ..r, timed_out: true })
+        && !fg.accepted(b,fg.Receipt { ..r, truncated: true })
+        && !fg.accepted(b,fg.Receipt { ..r, observation: [] })
+        && !fg.accepted(b,fg.Receipt { ..r, note: [72,101,108,108,111,32,119,111,114,108,100] }),33003));
 }
