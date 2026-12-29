@@ -1,0 +1,38 @@
+mncs 0.19;
+module mncs.fabric.win_evidence.v1;
+use mncs.fabric.console.v1 as ui;
+
+// Validate a single provider observation after transport authentication.
+// The caller owns the lease. A record alone cannot establish provenance.
+fn le(b: [byte; up_to 1024], off: u64, count: u64) -> (result: u64) {
+    if count > 8 || off > b.len || count > b.len -% off { return 0; }
+    iterate i up_to 8 carrying n: u64 = 0 {
+        if i >= count { return n; }
+        next n = n | ((b[off+i] as u64) << (i*8));
+    }
+    return n;
+}
+
+fn check(b: [byte; up_to 1024], lease: u64) -> (result: bool) {
+    if b.len != 952 || lease == 0 || le(b,0,4) != 0 || le(b,24,4) != 0
+        || le(b,28,4) != 3 || le(b,32,4) != 1 || le(b,36,4) != 12 || le(b,468,4) != 11
+        || (le(b,84,4) & 7) != 0 || (le(b,88,4) & 5) != 5 { return false; }
+    let start: u64 = le(b,424,8);
+    let paint: u64 = le(b,432,8);
+    let save: u64 = le(b,440,8);
+    let done: u64 = le(b,448,8);
+    if start == 0 || start > paint || paint > save || save > done
+        || paint -% start >= 900000 || save -% paint >= 90000 || done -% save >= 30000
+        || b[125..129] != [48,47,49,49] || b[261..271] != [77,78,67,83,32,87,82,73,84,69]
+        || b[285..290] != [49,50,47,49,50] || b[340..345] != [83,97,118,101,100] { return false; }
+    let session: ui.Session = ui.begin_write(ui.Opening {
+        lease: lease, private_console: true, columns: le(b,60,2), rows: le(b,62,2),
+        input_mode: le(b,8,4), output_mode: le(b,12,4), initial: b[456..467] });
+    let edit: ui.Decision = ui.advance(session,ui.Screen {
+        lease: lease, sequence: 1, elapsed_ms: 0, delivered: 0, text: b[100..260] });
+    let quit: ui.Decision = ui.advance(edit.state,ui.Screen {
+        lease: lease, sequence: 2, elapsed_ms: save -% paint, delivered: 3, text: b[260..420] });
+    return edit.keys == [5,33,19] && quit.keys == [17] && ui.verified(quit.state,ui.Closing {
+        lease: lease, delivered: 4, exited: true, exit_code: 0, timed_out: false, observed_modes: true,
+        input_mode: le(b,16,4), output_mode: le(b,20,4), complete_file: true, saved: b[40..52] });
+}

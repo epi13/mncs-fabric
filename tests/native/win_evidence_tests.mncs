@@ -1,0 +1,35 @@
+mncs 0.19;
+module mncs.fabric.tests.win_evidence;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.win_evidence.v1 as ev;
+
+fn put(b: [byte;952], off: u64, s: [byte; up_to 80]) -> (result: [byte;952]) {
+    return copy_span(b,off,s,0,s.len);
+}
+
+fn fixture() -> (result: [byte;952]) {
+    let zero: [byte;952] = [0;952];
+    let modes: [byte;952] = replace(replace(replace(replace(zero,8,7),12,3),16,7),20,3);
+    let sizes: [byte;952] = replace(replace(replace(replace(modes,28,3),32,1),36,12),468,11);
+    let screen: [byte;952] = replace(replace(replace(sizes,60,80),62,24),88,7);
+    let note: [byte;952] = put(put(screen,456,[72,101,108,108,111,32,119,111,114,108,100]),40,[72,101,108,108,111,32,119,111,114,108,100,33]);
+    let title: [byte;952] = put(note,100,[32,77,78,67,83,32,87,82,73,84,69,32,32,32,110,111,116,101,46,116,120,116,32,32,32,48,47,49,49]);
+    let saved: [byte;952] = put(put(title,260,[32,77,78,67,83,32,87,82,73,84,69,32,32,32,110,111,116,101,46,116,120,116,32,32,32,49,50,47,49,50]),340,[83,97,118,101,100]);
+    return replace(replace(replace(replace(saved,424,1),432,2),440,3),448,4);
+}
+
+test complete_and_partial() -> (result: TestResult) {
+    let b: [byte;952] = fixture();
+    return from_assertion(equals_bool(true,ev.check(b,9) && !ev.check(b,0)
+        && !ev.check(b[0..951],9) && !ev.check(replace(b,28,2),9)
+        && !ev.check(replace(b,0,41),9) && !ev.check(replace(b,24,1),9),33001));
+}
+
+test stale_or_mismatched() -> (result: TestResult) {
+    let b: [byte;952] = fixture();
+    return from_assertion(equals_bool(true,!ev.check(replace(b,440,1),9)
+        && !ev.check(replace(b,84,7),9) && !ev.check(replace(b,16,5),9)
+        && !ev.check(replace(b,285,48),9) && !ev.check(replace(b,340,32),9)
+        && !ev.check(replace(b,456,0),9) && !ev.check(replace(b,51,0),9),33002));
+}

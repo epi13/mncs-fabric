@@ -36,3 +36,10 @@ Required upstream capabilities
 
 The portable packet entry and the synthetic console tests are useful
 intermediate checks. Neither establishes a live Windows session.
+
+## Provider progress
+
+Platform 138a214 now emits the fixed Win64 qualification runner in MNCS.
+Fabric apps/check-console.json validates its binary observation against
+the foreground policy. This covers the fixture only. The deployed transport
+still needs native operation negotiation and authenticated result binding.

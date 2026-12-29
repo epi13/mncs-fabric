@@ -122,4 +122,24 @@ that private input buffer. Any write failure terminates the attempt.
 Check both modes on the original handles after exit, read the complete
 note independently and close the lease even on failure. A guest cannot
 supply its own observations. The MNCS tests exercise synthetic observations
-only. There is no Windows console provider behind this policy yet.
+only. The Windows qualification path below checks captured observations.
+
+### Win64 observation admission
+
+Platform revision 138a214 provides a fixed process and private console
+runner under providers/win64. Follow its trust and staging requirements.
+The 952-byte observation comes from the provider outside guest scratch.
+After checking origin and runner exit, check its internal consistency with
+
+```sh
+mncs-gen10 run-app apps/check-console.json --library ../mncs-stdlib/library \
+  --step-budget 20000000 < evidence.bin
+```
+
+The first paint starts the interactive clock. Cold startup is checked
+separately. The checker requires initial and final bytes, fresh ordered
+frames, raw input and VT output, full key counts, restored modes and
+zero child status. PASS is local consistency evidence only. A controller
+must independently authenticate the worker, job, provider and inputs.
+The installed script worker cannot dispatch this profile. Keep it disabled
+until a native operation is negotiated and verified end to end.
