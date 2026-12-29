@@ -479,3 +479,12 @@ a bounded vector of current successful probes. The caller must bind each
 position to its approved worker and current session, recheck before dispatch
 and validate the result. 128 means no candidate. This is an opt-in consumer
 policy, not a controller upgrade or evidence of accelerator access.
+
+Indexed binary32 reductions use distinct execution observations. Bits 65536
+and 131072 mean successful Vulkan or VC4 fold execution respectively.
+The derived request bit 262144 admits either. Byte-map qualification alone
+does not establish this capability. The consumer calls choose_current with
+up to 32 triples of device kind, current membership/session flag and elapsed
+whole seconds (saturated at 255). It discards changed sessions and probes
+aged 120 seconds or more before ranking. Callers still recheck the selected
+session and device and compare output with their own reference.

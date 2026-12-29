@@ -53,6 +53,8 @@ use mncs.platform.contract.v1 as plat_contract;
 // bit 13 (8192): compute.vulkan.map_u8.v1 qualified by worker execution
 // bit 14 (16384): compute.vc4.map_u8.v1 qualified by worker execution
 // bit 15 (32768): compute.map_u8.v1 request (either qualified backend)
+// bits 16,17: independently qualified Vulkan and VC4 indexed binary32 fold
+// bit 18: derived compute.fold_f32.v1 (either backend)
 
 record WorkerWindow {
     day_in: bool,

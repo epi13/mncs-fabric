@@ -273,10 +273,13 @@ fn evaluate_worker(
     };
 }
 
-// Virtual bit 15 is derived, never accepted directly from an inventory.
+// Virtual bits 15 and 18 are derived independently from execution observations.
 // Only a fresh worker-observed native execution may satisfy map requests.
 fn map_capabilities(bits: u64, worker_observed: bool, native: bool) -> (result: u64) {
-    let base: u64 = bits & 18446744073709494271;
-    if !worker_observed || !native || (bits & 24576) == 0 { return base; }
-    return base | (bits & 24576) | 32768;
+    let capabilities: u64 = 57344 | 458752;
+    let base: u64 = bits & (18446744073709551615 - capabilities);
+    if !worker_observed || !native { return base; }
+    let maps: u64 = bits & 24576;
+    let folds: u64 = bits & 196608;
+    return base | maps | folds | select(maps != 0, 32768, 0) | select(folds != 0, 262144, 0);
 }

@@ -148,3 +148,17 @@ test map_requires_observed_native_backend() -> (result: TestResult) {
         && gpu.choose_gpu([4, 1, 2, 2]) == 2 && gpu.choose_gpu([4, 0]) == 128
         && gpu.choose_gpu([6]) == 0, 60199));
 }
+
+test fold_qualification_and_probe_expiry() -> (result: TestResult) {
+    return from_assertion(equals_bool(true,
+        fp.map_capabilities(262144, true, true) == 0
+        && fp.map_capabilities(65536, true, true) == 327680
+        && fp.map_capabilities(131072, true, true) == 393216
+        && fp.map_capabilities(8192, true, true) == 40960
+        && fp.map_capabilities(65536, false, true) == 0
+        && fp.map_capabilities(65536, true, false) == 0
+        && gpu.choose_current([2,1,120,1,1,119]) == 1
+        && gpu.choose_current([2,0,0,6,1,3]) == 1
+        && gpu.choose_current([2,1]) == 128
+        && gpu.choose_current([2,0,0]) == 128, 60200));
+}

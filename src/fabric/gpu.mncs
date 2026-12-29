@@ -17,3 +17,17 @@ fn choose_gpu(probes: [byte; up_to 128]) -> (result: u64) {
     }
     return best.index;
 }
+
+// Each triple contains the probed device kind, membership/session match
+// flag and age in whole seconds (saturated at 255). Preserve original
+// positions when filtering to avoid retargeting a stale candidate.
+fn choose_current(rows: [byte; up_to 96]) -> (result: u64) {
+    if rows.len % 3 != 0 { return 128; }
+    let slots: [byte; up_to 96] = rows[0..rows.len/3];
+    iterate i over slots carrying kinds: [byte; 32] = [0; 32] {
+        let current: bool = rows[3*i+1] == 1 && rows[3*i+2] < 120;
+        let kind: byte = select(current, rows[3*i], 0);
+        next kinds = replace(kinds, i, kind);
+    }
+    return choose_gpu(kinds[0..slots.len]);
+}
