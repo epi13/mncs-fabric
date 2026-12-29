@@ -143,3 +143,24 @@ zero child status. PASS is local consistency evidence only. A controller
 must independently authenticate the worker, job, provider and inputs.
 The installed script worker cannot dispatch this profile. Keep it disabled
 until a native operation is negotiated and verified end to end.
+
+### Observed Windows qualification on 2026-12-28
+
+The private 80×24 console on Collamore02 ran mncs-write a07101b.
+The first run reached 12/12 Modified but failed at the file sync barrier.
+Platform 138a214 captured stage 51. Compiler d4e700e corrected the Windows
+handle access for file synchronization. Both editor barriers stayed in place.
+
+With Platform eafda05 and the corrected isolated runtime, the first frame
+showed 0/11 Saved. Ctrl+E, ! and Ctrl+S produced 12/12 Saved in 656 ms.
+Ctrl+Q exited in 234 ms. The child and provider both exited zero.
+Input and output modes went from 503/3 to 424/7 and back to 503/3.
+The independent read of note.txt matched the Linux result, exactly
+12 bytes with SHA-256 c0535e4be2b79ffd93291305436bf889314e4a3faec05ecffcbb7df31ad9e51a.
+The two history files matched the initial and saved bytes.
+
+Replay the checker above with each captured record from
+[the fixture directory](../tests/fixtures/win-console). Expect exit 1 for
+sync-failed.bin and exit 0 for saved.bin. Both records came from isolated
+pinned SSH qualification. Neither carries a Fabric job identity. No service
+or installed compiler was replaced.
