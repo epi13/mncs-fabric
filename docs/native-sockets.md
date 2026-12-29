@@ -134,7 +134,12 @@ the prior unit. The old service cannot read native state.
 
 ## Installing the compatibility client
 
-Use full Git history and uv. From this checkout run
+Use full Git history and uv. First run `git -C ../mncs-control-mcp fetch origin main`.
+The installer reads deploy/installed-control.rev from the fetched origin/main commit,
+requires a reachable transport with residency support, and compares the packaged
+MNCS policy with the native source before installation. Local edits do not select
+a transport. Retain the previous wheel and follow Control docs/residency.md for
+independent qualification and rollback before restarting a live tunnel. From this checkout run
 `deploy/native/install-client.sh --control` to install the pinned transport,
 launcher and client in an existing sibling Control environment. Set
 MNCS_CONTROL_ROOT for a different checkout. For other consumers pass the
