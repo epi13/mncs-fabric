@@ -34,6 +34,12 @@ test reserve_once_and_revalidate() -> (result: TestResult) {
         verified: true, fresh_scratch: true };
     return from_assertion(equals_bool(true,fg.route(b,p,100,1) == 3 && fg.route(b,p,100,2) == 2
         && fg.route(b,p,100,3) == 0 && fg.launch(b,p,101,s,b.job,true) == 1
+        && fg.command(8,1,964,b,p,101,s,b.job,true) == 8
+        && fg.command(5,1,964,b,p,101,s,b.job,true) == 0
+        && fg.command(8,2,964,b,p,101,s,b.job,true) == 0
+        && fg.command(8,1,952,b,p,101,s,b.job,true) == 0
+        && fg.command(8,1,964,b,p,101,s,b.job,false) == 0
+        && fg.command(8,1,964,b,fg.Peer { ..p, private_v1: false },101,s,b.job,true) == 0
         && fg.launch(b,p,101,s,b.job,false) == 0 && fg.launch(b,p,101,s,b.inventory,true) == 0
         && fg.launch(b,p,1300,s,b.job,true) == 0
         && fg.launch(b,fg.Peer { ..p, ready: false },101,s,b.job,true) == 0

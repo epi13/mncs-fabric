@@ -16,6 +16,9 @@ fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) 
     if event == 2 {
         if kind == 1 || kind == 6 || kind == 7 { return kind; }
         if phase != 1 { return 0; }
+        // Dedicated foreground.request. Host supplies the negotiated
+        // private_v1 bit and binary frame capacity, never guest options.
+        if kind == 8 && amount == 1 && limit == 964 { return 8; }
         if kind == 2 || kind == 3 || kind == 4 || kind == 5 { return kind; }
         return 0;
     }

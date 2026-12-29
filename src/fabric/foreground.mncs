@@ -52,7 +52,24 @@ fn launch(b: Binding, peer: Peer, now: u64, s: Staged,
     if !won || reserved_job != b.job || !eligible(b,peer,now)
         || !s.verified || !s.fresh_scratch || s.inventory != b.inventory
         || s.files != b.files || s.bytes != b.bytes { return 0; }
-    return agent.step(6,0,1,1,b.expires -% now,952);
+    return agent.step(6,0,1,1,b.expires -% now,964);
+}
+
+// Return only a dedicated worker effect. A generic script dispatch, a
+// maintenance session or an unnegotiated peer cannot select this image.
+fn command(kind: u64, mode: u64, capacity: u64, b: Binding, peer: Peer,
+           now: u64, s: Staged, reserved_job: [byte;32], won: bool) -> (result: u64) {
+    if agent.step(2,mode,kind,select(peer.authenticated,1,0),
+                  select(peer.private_v1,1,0),capacity) != 8 { return 0; }
+    return select(launch(b,peer,now,s,reserved_job,won) == 1,8,0);
+}
+
+// Exactly one binary frame from the provider pipe, followed by EOF.
+// Authentication and the actual process exit are checked separately.
+fn frame_ok(frame: [byte; up_to 1024], lease: u64) -> (result: bool) {
+    if frame.len != 964 { return false; }
+    return frame[952..964] == [72,101,108,108,111,32,119,111,114,108,100,33]
+        && evidence.check(frame[0..952],lease);
 }
 
 record Receipt {
