@@ -31,3 +31,18 @@ fn choose_current(rows: [byte; up_to 96]) -> (result: u64) {
     }
     return choose_gpu(kinds[0..slots.len]);
 }
+
+// Four bytes per candidate: kind, current session, seconds old and
+// verified result width. A probe of another precision cannot qualify.
+fn choose_ieee(width: [byte; up_to 1], rows: [byte; up_to 128]) -> (result: u64) {
+    if width.len != 1 || rows.len % 4 != 0 { return 128; }
+    if width[0] != 4 && width[0] != 8 { return 128; }
+    let slots: [byte; up_to 128] = rows[0..rows.len/4];
+    iterate i over slots carrying kinds: [byte; 32] = [0;32] {
+        let current: bool = rows[4*i+1] == 1 && rows[4*i+2] < 120;
+        let kind: byte = rows[4*i];
+        let ok: bool = current && rows[4*i+3] == width[0] && kind >= 1 && kind <= 3;
+        next kinds = replace(kinds,i,select(ok,kind,0));
+    }
+    return choose_gpu(kinds[0..slots.len]);
+}

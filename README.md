@@ -488,3 +488,5 @@ up to 32 triples of device kind, current membership/session flag and elapsed
 whole seconds (saturated at 255). It discards changed sessions and probes
 aged 120 seconds or more before ranking. Callers still recheck the selected
 session and device and compare output with their own reference.
+
+The native GPU policy exposes choose_ieee for Platform programs. Each candidate includes device kind, session match, age in seconds and successfully probed byte width. Only current Vulkan GPU probes younger than 120 seconds at the requested precision participate. The caller must authenticate the session, check the probe bytes, pin the selected device and verify the final result. No worker is enrolled or granted access by this policy.

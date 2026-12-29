@@ -160,5 +160,8 @@ test fold_qualification_and_probe_expiry() -> (result: TestResult) {
         && gpu.choose_current([2,1,120,1,1,119]) == 1
         && gpu.choose_current([2,0,0,6,1,3]) == 1
         && gpu.choose_current([2,1]) == 128
+        && gpu.choose_ieee([8],[2,1,0,4,1,1,1,8]) == 1
+        && gpu.choose_ieee([4],[2,1,120,4,1,0,0,4,6,1,0,4]) == 128
+        && gpu.choose_ieee([],[2,1,0,4]) == 128
         && gpu.choose_current([2,0,0]) == 128, 60200));
 }
