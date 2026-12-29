@@ -14,7 +14,7 @@ record PagedApplicationExit {
 // This image is the effect of one admitted foreground request. Its controller
 // owns the job directory and reservation. Do not accept an executable, shell,
 // grants, keys or guest arguments from the job.
-fn code() -> (result: w.Code) {
+fn body(supervised: bool) -> (result: w.Code) {
     let out: w.Code = pipe.capture(w.start());
     let child: w.Code = proc.launch(console.attach(proc.note(out)));
     let input: w.Code = console.drive(console.drive(child,true),false);
@@ -41,8 +41,12 @@ fn code() -> (result: w.Code) {
     let size: w.Code = w.equal(readback,3608,12,87);
     let text: w.Code = w.equal(w.equal(w.equal(size,3552,1819043144,88),3556,1870078063,89),3560,560229490,90);
     let done: w.Code = w.require(w.call(text,17,[w.handle(2520)]),91);
+    // The separate supervisor entry adds a result header after reread.
+    if supervised { return w.jump(done,8192+2200); }
     return w.call(pipe.send(done,2600,964),0,[0]);
 }
+
+fn code() -> (result: w.Code) { return body(false); }
 
 fn main(ctx: app.ApplicationContext) -> (result: PagedApplicationExit) {
     let c: w.Code = code();

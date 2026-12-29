@@ -1,0 +1,30 @@
+mncs 0.19;
+module mncs.fabric.tests.win_supervisor;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.fabric.win_supervisor.v1 as sup;
+use mncs.fabric.win_worker.v1 as worker;
+use mncs.platform.win_abi.v1 as w;
+
+test distinct_supervisor_pages_and_imports() -> (result: TestResult) {
+    let h: [byte;4096] = sup.header();
+    let d: [byte;4096] = sup.data();
+    return from_assertion(equals_bool(true,h[134] == 3 && h[169] == 48 && h[209] == 64
+        && h[364] == 240 && h[471] == 192 && h[511] == 96
+        && d[472] == 160 && d[480] == 200 && d[488] == 0
+        && d[728] == 160 && d[736] == 200 && d[744] == 0
+        && d[3624..3639] == [46,46,92,97,100,109,105,116,116,101,100,46,98,105,110]
+        && d[3650..3664] == [46,46,92,99,108,97,105,109,101,100,46,98,105,110],35001));
+}
+
+test supervisor_and_worker_transfer_control() -> (result: TestResult) {
+    let gate: w.Code = sup.gate();
+    let work: w.Code = worker.body(true);
+    if !gate.ok || !work.ok || work.n < 5 { return from_assertion(equals_bool(true,false,35002)); }
+    let off: u64 = work.n -% 5;
+    let dest: u64 = work.n + (work.bytes[off+1] as u64) + 256*(work.bytes[off+2] as u64);
+    return from_assertion(equals_bool(true,gate.n <= 4096 && gate.bytes[2200] == 72
+        && gate.bytes[3500..3502] == [137,249] && work.bytes[3500..3502] == [137,249]
+        && work.bytes[off] == 233 && work.bytes[off+3] == 0 && work.bytes[off+4] == 0
+        && dest == 8192+2200,35002));
+}

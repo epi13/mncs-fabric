@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.win_supervisor",
+  "source": "fabric/win_supervisor.mncs",
+  "module": "mncs.fabric.win_supervisor.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["."],
+  "environment_keys": [],
+  "required_capabilities": []
+}
