@@ -3,6 +3,7 @@ module mncs.fabric.tests.foreground;
 use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.fabric.foreground.v1 as fg;
+use mncs.fabric.foreground_wire.v1 as wire;
 
 fn binding() -> (result: fg.Binding) {
     return fg.Binding { job: [1;32], inventory: [2;32], compiler: [3;32], provider: [4;32],
@@ -48,4 +49,30 @@ test reserve_once_and_revalidate() -> (result: TestResult) {
         && fg.launch(b,p,101,fg.Staged { ..s, bytes: 221010 },b.job,true) == 0
         && fg.launch(b,p,101,fg.Staged { ..s, verified: false },b.job,true) == 0
         && fg.launch(b,p,101,fg.Staged { ..s, fresh_scratch: false },b.job,true) == 0,34002));
+}
+
+test canonical_command_requires_one_reservation() -> (result: TestResult) {
+    let b: fg.Binding = binding();
+    let p: fg.Peer = peer();
+    let s: fg.Staged = fg.Staged { inventory: b.inventory, files: b.files,
+        bytes: b.bytes, verified: true, fresh_scratch: true };
+    let send: wire.Send = wire.reserve(b,p,100,4);
+    let again: wire.Send = wire.reserve(b,p,101,send.phase);
+    let stale: wire.Send = wire.reserve(b,p,1300,4);
+    let packet: [byte; up_to 1024] = send.body;
+    if packet.len != 168 { return from_assertion(equals_bool(true,false,34003)); }
+    let zero: [byte;169] = [0;169];
+    let padded: [byte;169] = copy_span(zero,0,packet,0,168);
+    return from_assertion(equals_bool(true,send.phase == 5 && again.body.len == 0
+        && stale.body.len == 0 && packet[0..8] == [77,78,67,83,1,8,1,0]
+        && packet[48] == 20 && packet[49] == 5 && packet[152] == 32
+        && wire.worker(packet,b,p,101,s,b.job,true) == 8
+        && wire.worker(packet,b,p,101,s,b.job,false) == 0
+        && !wire.bound(padded,b,p,101) && !wire.bound(packet[0..167],b,p,101)
+        && !wire.bound(packet,fg.Binding { ..b, lease: 10 },p,101)
+        && !wire.bound(packet,fg.Binding { ..b, job: b.provider },p,101)
+        && !wire.bound(packet,fg.Binding { ..b, inventory: b.provider },p,101)
+        && !wire.bound(packet,fg.Binding { ..b, bytes: 1 },p,101)
+        && !wire.bound(packet,b,fg.Peer { ..p, authenticated: false },101)
+        && !wire.bound(packet,b,p,1300),34003));
 }

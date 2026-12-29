@@ -3,6 +3,7 @@ module mncs.fabric.tests.win_evidence;
 use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.fabric.foreground.v1 as fg;
+use mncs.fabric.foreground_wire.v1 as wire;
 use mncs.fabric.win_evidence.v1 as ev;
 
 fn put(b: [byte;952], off: u64, s: [byte; up_to 80]) -> (result: [byte;952]) {
@@ -63,4 +64,29 @@ test worker_binary_frame_requires_exact_independent_note() -> (result: TestResul
     return from_assertion(equals_bool(true,fg.frame_ok(full[0..964],9)
         && !fg.frame_ok(full[0..964],0) && !fg.frame_ok(changed[0..964],9)
         && !fg.frame_ok(full[0..963],9) && !fg.frame_ok(full,9),33004));
+}
+
+test signed_result_must_cover_the_exact_pipe_frame() -> (result: TestResult) {
+    let b: fg.Binding = fg.Binding { job: [1;32], inventory: [2;32], compiler: [3;32],
+        provider: [4;32], files: 35, bytes: 235936, lease: 9, expires: 1300 };
+    let r: fg.Receipt = fg.Receipt { job: b.job, lease: 9, authenticated: true,
+        worker: [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115], completed: 1200,
+        exited: true, status: 0, timed_out: false, truncated: false, observation: fixture(),
+        note: [72,101,108,108,111,32,119,111,114,108,100,33] };
+    let zero: [byte;964] = [0;964];
+    let body: [byte;964] = copy_span(copy_span(zero,0,r.observation,0,952),952,r.note,0,12);
+    let c: wire.Completion = wire.Completion { completed: 1200, exited: true, status: 0,
+        timed_out: false, eof: true, truncated: false, frame: body };
+    let packet: [byte; up_to 1024] = wire.collect(b,100,c);
+    if packet.len != 1024 { return from_assertion(equals_bool(true,false,33005)); }
+    let missing: [byte; up_to 1024] = wire.collect(b,100,wire.Completion { ..c, eof: false });
+    let failed_result: [byte; up_to 1024] = wire.collect(b,100,wire.Completion { ..c, status: 51 });
+    let altered: [byte;952] = replace(fixture(),800,33);
+    return from_assertion(equals_bool(true,missing.len == 0 && failed_result.len == 0
+        && packet[60..1024] == body && wire.commit(5,100,packet,b,r) == 6
+        && wire.commit(7,100,packet,b,r) == 7 && wire.commit(5,1201,packet,b,r) == 5
+        && !wire.matches(packet[0..1023],b,r)
+        && !wire.matches(packet,b,fg.Receipt { ..r, authenticated: false })
+        && !wire.matches(packet,b,fg.Receipt { ..r, observation: altered })
+        && !wire.matches(packet,b,fg.Receipt { ..r, completed: 1201 }),33005));
 }

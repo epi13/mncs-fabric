@@ -1,0 +1,93 @@
+mncs 0.19;
+module mncs.fabric.foreground_wire.v1;
+use mncs.fabric.foreground.v1 as fg;
+use mncs.fabric.service.v1 as service;
+
+// Canonical binary payloads inside the enrolled transport's authenticated
+// envelope. Compare with independently supplied local records. Never decode
+// trust, reservation ownership, paths or process authority from the wire.
+fn put64(p: [byte;1024], offset: u64, n: u64) -> (result: [byte;1024]) {
+    if offset > 1016 { return p; }
+    iterate i up_to 8 carrying bytes: [byte;1024] = p {
+        next bytes = replace(bytes,offset+i,((n >> (8*i)) & 255) as byte);
+    }
+    return bytes;
+}
+
+fn header(b: fg.Binding, kind: byte, time: u64) -> (result: [byte;1024]) {
+    let prefix: [byte;8] = [77,78,67,83,1,8,kind,0];
+    let zero: [byte;1024] = [0;1024];
+    let p: [byte;1024] = copy_span(copy_span(zero,0,prefix,0,8),8,b.job,0,32);
+    return put64(put64(p,40,b.lease),48,time);
+}
+
+fn request(b: fg.Binding, peer: fg.Peer, now: u64, phase: u64) -> (result: [byte; up_to 1024]) {
+    if fg.route(b,peer,now,phase) != 1 { return []; }
+    let p: [byte;1024] = header(b,1,b.expires);
+    let inv: [byte;1024] = copy_span(p,56,b.inventory,0,32);
+    let pins: [byte;1024] = copy_span(copy_span(inv,88,b.compiler,0,32),120,b.provider,0,32);
+    let count: [byte;1024] = put64(put64(pins,152,b.files),160,b.bytes);
+    return count[0..168];
+}
+
+// After the envelope has been authenticated, check the exact pinned request
+// before staging. Recheck it again on the winning durable reservation.
+fn bound(packet: [byte; up_to 1024], b: fg.Binding, peer: fg.Peer, now: u64) -> (result: bool) {
+    return packet.len == 168 && packet == request(b,peer,now,0);
+}
+
+fn worker(packet: [byte; up_to 1024], b: fg.Binding, peer: fg.Peer, now: u64,
+          s: fg.Staged, reserved_job: [byte;32], won: bool) -> (result: u64) {
+    if !bound(packet,b,peer,now) { return 0; }
+    return fg.command(8,1,964,b,peer,now,s,reserved_job,won);
+}
+
+// A successful result is exactly 1024 bytes. Reserved bytes 56..59
+// are zero. Failure and unknown dispositions have no success payload.
+fn response(b: fg.Binding, r: fg.Receipt) -> (result: [byte; up_to 1024]) {
+    if !fg.accepted(b,r) { return []; }
+    let p: [byte;1024] = header(b,2,r.completed);
+    let body: [byte;1024] = copy_span(p,60,r.observation,0,952);
+    return copy_span(body,1012,r.note,0,12);
+}
+
+fn matches(packet: [byte; up_to 1024], b: fg.Binding, r: fg.Receipt) -> (result: bool) {
+    return packet.len == 1024 && packet == response(b,r);
+}
+
+// The controller persists phase 5 atomically with the outgoing packet.
+// Only the ready phase may emit it. Never requeue an uncertain send.
+record Send { phase: u64, body: [byte; up_to 1024] }
+fn reserve(b: fg.Binding, peer: fg.Peer, now: u64, phase: u64) -> (result: Send) {
+    let none: Send = Send { phase: phase, body: [] };
+    if phase != 4 { return none; }
+    let body: [byte; up_to 1024] = request(b,peer,now,0);
+    if body.len != 168 { return none; }
+    let next_phase: u64 = service.transition(5,phase,8,1,0,b.expires -% now);
+    if next_phase != 5 { return none; }
+    return Send { phase: next_phase, body: body };
+}
+
+// These observations come from the owned process and pipe, not the guest.
+// The resulting bytes are unsigned until the supervisor attaches its
+// authenticated job envelope. An empty result is never a successful reply.
+record Completion {
+    completed: u64, exited: bool, status: u64, timed_out: bool,
+    eof: bool, truncated: bool, frame: [byte; up_to 1024]
+}
+fn collect(b: fg.Binding, started: u64, c: Completion) -> (result: [byte; up_to 1024]) {
+    let empty: [byte;32] = [0;32];
+    if b.job == empty || started == 0 || started >= b.expires || c.completed < started
+        || c.completed > b.expires || !c.exited || c.status != 0 || c.timed_out
+        || !c.eof || c.truncated || !fg.frame_ok(c.frame,b.lease) { return []; }
+    return copy_span(header(b,2,c.completed),60,c.frame,0,964);
+}
+
+// Apply in the same transaction as the result commit. Ignore malformed,
+// cross-job, unauthenticated and late replies without reviving a lost job.
+fn commit(phase: u64, sent: u64, packet: [byte; up_to 1024], b: fg.Binding,
+          r: fg.Receipt) -> (result: u64) {
+    if phase != 5 || sent == 0 || sent >= b.expires || r.completed < sent
+        || !matches(packet,b,r) { return phase; }
+    return service.transition(4,phase,5,1,r.completed -% sent,b.expires -% sent);
+}
