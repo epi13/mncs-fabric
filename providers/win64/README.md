@@ -73,3 +73,76 @@ The deployed 0.3.0-native.1 supervisor lacks the command 8 host branch,
 binary capture and authenticated result binding. Editing the numeric
 agent reducer alone cannot change its launch behavior. The installed
 Control adapter must also expose run-app before a remote job is possible.
+
+## One-job command-8 supervisor
+
+Build the supervisor with the same library arguments as the worker and
+use supervisor.json instead of build.json. This produces a different
+operator-pinned executable. It embeds the console worker and adds a
+request gate and binary result header. It has no network listener or
+ambient authority to enroll a peer.
+
+The authenticated broker must validate the transport envelope, job,
+lease, expiry, provider and runtime pins, current peer and staged input
+hashes using foreground_wire.bound and foreground_wire.worker. The
+controller must commit foreground_wire.reserve in its durable transaction
+before sending the request. Persist an uncertain outcome on connection
+loss after dispatch. Never use a supplied job ID to select a directory.
+
+Use one new protected parent per job. Keep the supervisor executable
+outside the bundle. The parent holds a verified mncs-gen10.exe and an
+admitted.bin generated independently from the approved local binding.
+The working directory is one level below the parent and has the layout
+described above. Reject links, reparse points and aliases. The editor
+must have access only to its own scratch grant. Do not copy the incoming
+packet to admitted.bin. The binding and staging decisions must come from
+trusted state independent of stdin.
+
+Start the supervisor with synchronous anonymous input and output pipes
+and no other inherited resources. Write the 168-byte request in one
+operation and close all input writers. Drain the output to EOF under the
+job deadline. Before any console work the gate requires an exact request
+and EOF, compares all 168 bytes with admitted.bin, enforces the positive
+remaining lease of at most 1,200 seconds and creates claimed.bin with
+CREATE_NEW. The claim is flushed before process creation. Retain it on
+failure. A claim supplements the durable worker reservation and cannot
+replace it. Stages 101–109 concern input, 110–114 the independent grant,
+115–121 the lifetime and claim, and 122–123 completion time.
+
+The pipe between the worker and supervisor is represented by the same
+964 bytes in the combined image. The supervisor returns exactly 1,024
+bytes on success. Require exit zero, exact EOF and no truncation. The
+broker must authenticate the result and independently bind process status,
+job identity and worker to the receipt. Apply foreground_wire.commit only
+in the result transaction. Never promote raw stdout to a signed receipt.
+
+### Binary layout
+
+All integers below are unsigned little endian. The common header has the
+four ASCII bytes MNCS, version 1, command 8, direction 1 (request) or 2
+(result), one zero byte, the 32-byte job digest, the 8-byte lease and the
+8-byte Unix timestamp in seconds. The request uses expiry and the result
+uses completion time.
+
+| Offset | Request | Result |
+| --- | --- | --- |
+| 56 | 32-byte inventory digest | 4 zero bytes |
+| 60 | within inventory | 952-byte console record |
+| 88 | 32-byte compiler digest | within record |
+| 120 | 32-byte provider digest | within record |
+| 152 | 8-byte file count | within record |
+| 160 | 8-byte decoded size | within record |
+| 1012 | outside request | 12 independently reread bytes |
+
+The outer transport still requires authenticated framing. An installed
+script-only worker cannot consume this image through its generic job
+path. Do not advertise private_v1 until the active broker and supervisor
+are qualified together on Windows.
+
+Run the image layout tests independently of the portable suites.
+
+```sh
+mncs-gen10 test providers/win64/supervisor_tests.mncs --library providers/win64 \
+  --library ../mncs-platform/providers/win64 --library ../mncs-stdlib/library \
+  --library ../mncs-test/native --step-budget 100000000 --format json
+```

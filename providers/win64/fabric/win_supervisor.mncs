@@ -1,0 +1,114 @@
+mncs 0.19;
+module mncs.fabric.win_supervisor.v1;
+use mncs.std.application.v1 as app;
+use mncs.platform.win_abi.v1 as w;
+use mncs.platform.win_image.v1 as img;
+use mncs.platform.win_pipe.v1 as pipe;
+use mncs.platform.win_console.v1 as console;
+use mncs.platform.win_process.v1 as proc;
+use mncs.fabric.win_worker.v1 as worker;
+
+record PagedApplicationExit {
+    exit_code: i64, stderr: [byte; up_to 1024],
+    stdout: [[byte; up_to 4096]; up_to 4]
+}
+
+// Add one RX supervisor page at RVA 12288. The existing text and data
+// stay at 4096 and 8192. Extend the import tables with two kernel32 APIs.
+fn header() -> (result: [byte;4096]) {
+    let a: [byte;4096] = img.put(img.put(pipe.header(),132,231012),156,8192);
+    let b: [byte;4096] = img.put(img.put(img.put(a,168,12288),208,16384),364,240);
+    return img.section(b,472,[46,103,97,116,101],12288,1610612768);
+}
+
+fn data() -> (result: [byte;4096]) {
+    let a: [byte;4096] = img.string(pipe.data(console.data()),162,[71,101,116,83,121,115,116,101,109,84,105,109,101,65,115,70,105,108,101,84,105,109,101]);
+    let b: [byte;4096] = img.string(a,202,[70,108,117,115,104,70,105,108,101,66,117,102,102,101,114,115]);
+    let c: [byte;4096] = img.put(img.put(b,472,8352),728,8352);
+    let d: [byte;4096] = img.put(img.put(c,480,8392),736,8392);
+    return img.string(img.string(d,3624,[46,46,92,97,100,109,105,116,116,101,100,46,98,105,110]),3650,[46,46,92,99,108,97,105,109,101,100,46,98,105,110]);
+}
+
+// RBX offsets: stdin 3672, packet 3680, independent grant 3856,
+// FILETIME 4032, marker handle 4040, byte count 4048, start time 4056.
+fn receive(c: w.Code) -> (result: w.Code) {
+    let input: w.Code = w.word(w.emit(w.argument(c,0,4294967286),[255,147]),456);
+    let kind: w.Code = w.word(w.emit(w.argument(w.save(input,3672),0,w.handle(3672)),[255,147]),464);
+    let stream: w.Code = w.fail_if(w.emit(kind,[131,248,3]),133,101);
+    let private_handle: w.Code = w.require(w.call(stream,3,[w.handle(3672),1,0]),102);
+    // The broker writes a single 168-byte message and closes the pipe.
+    // Short and fragmented input refuses the operation before claiming it.
+    let read: w.Code = w.call(private_handle,18,[w.handle(3672),w.addr(3680),168,w.addr(4048),0]);
+    let exact: w.Code = w.equal(w.require(read,103),4048,168,104);
+    let extra: w.Code = w.call(exact,18,[w.handle(3672),w.addr(3848),1,w.addr(4048),0]);
+    let end: w.Code = w.fail_if(w.emit(extra,[133,192]),133,105);
+    let broken: w.Code = w.fail_if(w.emit(w.call(end,20,[]),[131,248,109]),133,106);
+    let magic: w.Code = w.equal(w.equal(broken,3680,1396919885,107),3684,67585,108);
+    return w.fail_if(w.emit(w.load(magic,w.handle(3720)),[72,133,192]),132,109);
+}
+
+fn authorize(c: w.Code) -> (result: w.Code) {
+    // The native transport owns the job parent. No bundle file can
+    // supply the independent grant or remove a reservation.
+    let f: w.Code = proc.open(c,3624,2147483648,3,2520,110);
+    let read: w.Code = w.call(f,18,[w.handle(2520),w.addr(3856),169,w.addr(4048),0]);
+    let exact: w.Code = w.equal(w.require(read,111),4048,168,112);
+    let closed: w.Code = w.require(w.call(exact,17,[w.handle(2520)]),113);
+    // REPE CMPSQ covers all 21 words including lease, pins and bounds.
+    let src: w.Code = w.emit(w.load(closed,w.addr(3680)),[72,137,198]);
+    let dst: w.Code = w.emit(w.load(src,w.addr(3856)),[72,137,199]);
+    return w.fail_if(w.emit(dst,[185,21,0,0,0,252,243,72,167]),133,114);
+}
+
+fn seconds(c: w.Code) -> (result: w.Code) {
+    let stamp: w.Code = w.word(w.emit(w.argument(c,0,w.addr(4032)),[255,147]),472);
+    // FILETIME / 10000000 minus the Unix epoch offset, in seconds.
+    let dividend: w.Code = w.word(w.emit(w.load(stamp,w.handle(4032)),[49,210,185]),10000000);
+    let quotient: w.Code = w.emit(dividend,[72,247,241,72,185]);
+    return w.emit(w.word(w.word(quotient,3054539008),2),[72,41,200]);
+}
+
+fn claim(c: w.Code) -> (result: w.Code) {
+    let start: w.Code = w.save(seconds(c),4056);
+    let ttl: w.Code = w.word(w.emit(w.load(start,w.handle(3728)),[72,43,131]),4056);
+    let positive: w.Code = w.fail_if(ttl,134,115);
+    let live: w.Code = w.fail_if(w.word(w.emit(positive,[72,61]),1200),135,116);
+    let created: w.Code = proc.open(live,3650,1073741824,1,4040,117);
+    let write: w.Code = w.call(created,16,[w.handle(4040),w.addr(3680),168,w.addr(4048),0]);
+    let full: w.Code = w.equal(w.require(write,118),4048,168,119);
+    let flushed: w.Code = w.word(w.emit(w.argument(full,0,w.handle(4040)),[255,147]),480);
+    return w.require(w.call(w.require(flushed,120),17,[w.handle(4040)]),121);
+}
+
+fn reply(c: w.Code) -> (result: w.Code) {
+    // Console scratch at 2540 is dead once the independent note has been
+    // read. Reuse those 60 bytes immediately before the 964-byte frame.
+    let src: w.Code = w.emit(w.load(c,w.addr(3680)),[72,137,198]);
+    let dst: w.Code = w.emit(w.load(src,w.addr(2540)),[72,137,199]);
+    let copied: w.Code = w.emit(dst,[185,6,0,0,0,252,243,72,165]);
+    let kind: w.Code = w.assign(w.assign(copied,2544,133121),2596,0);
+    let end: w.Code = w.save(seconds(kind),2588);
+    let ordered: w.Code = w.fail_if(w.word(w.emit(end,[72,59,131]),4056),130,122);
+    let timely: w.Code = w.fail_if(w.word(w.emit(ordered,[72,59,131]),3728),135,123);
+    return w.call(pipe.send(timely,2540,1024),0,[0]);
+}
+
+fn gate() -> (result: w.Code) {
+    let zero: w.Code = w.Code { bytes: [0;4096], n: 0, ok: true };
+    // Same aligned stack and data base as worker.body, now at RVA 12288.
+    let start: w.Code = w.word(w.emit(zero,[72,131,236,104,72,141,29]),4294963189);
+    let admitted: w.Code = claim(authorize(receive(pipe.capture(start))));
+    // Jump back two pages, skipping the 11-byte worker prologue.
+    let run: w.Code = w.jump(admitted,4294959115);
+    let sent: w.Code = reply(w.at(run,2200));
+    return w.call(w.emit(w.at(sent,3500),[137,249]),0,[]);
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: PagedApplicationExit) {
+    let a: w.Code = gate();
+    let b: w.Code = worker.body(true);
+    if !a.ok || !b.ok || ctx.argv_count != 0 || ctx.stdin.len != 0 {
+        return PagedApplicationExit { exit_code: 2, stderr: [69,10], stdout: [] };
+    }
+    return PagedApplicationExit { exit_code: 0, stderr: [], stdout: [header(),b.bytes,data(),a.bytes] };
+}
