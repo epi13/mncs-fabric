@@ -1,0 +1,42 @@
+mncs 0.19;
+module mncs.fabric.run_app.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+
+// The invoking worker owns the verified root and selects the grant profile.
+// Neither the descriptor path nor any compiler option comes from guest argv.
+fn profile(args: [[byte; up_to 1024]; up_to 256]) -> (result: u64) {
+    if args.len == 0 || args.len > 2 { return 0; }
+    if args[0] == [98,97,116,99,104] { return 1; }
+    if args[0] == [115,99,114,97,116,99,104] { return 2; }
+    return 0;
+}
+
+fn arguments(args: [[byte; up_to 1024]; up_to 256]) -> (result: [[byte; up_to 1024]; up_to 256]) {
+    let mode: u64 = profile(args);
+    if mode == 0 { return []; }
+    let run: [byte; up_to 1024] = [114,117,110,45,97,112,112];
+    let job: [byte; up_to 1024] = [97,112,112,115,47,106,111,98,46,106,115,111,110];
+    let cold: [byte; up_to 1024] = [45,45,110,111,45,99,97,99,104,101];
+    let steps: [byte; up_to 1024] = [45,45,115,116,101,112,45,98,117,100,103,101,116];
+    let budget: [byte; up_to 1024] = [49,50,56,48,48,48,48,48,48];
+    let end: [byte; up_to 1024] = [45,45];
+    if mode == 1 {
+        if args.len == 1 { return [run,job,cold,steps,budget,end]; }
+        return [run,job,cold,steps,budget,end,args[1]];
+    }
+    let grant: [byte; up_to 1024] = [45,45,103,114,97,110,116,45,102,115];
+    let root: [byte; up_to 1024] = [102,115,95,114,111,111,116,61,115,99,114,97,116,99,104];
+    if args.len == 1 { return [run,job,cold,steps,budget,grant,root,end]; }
+    return [run,job,cold,steps,budget,grant,root,end,args[1]];
+}
+
+fn finish(r: proc.ProcessResult) -> (result: app.ApplicationExit) {
+    if r.timed_out { return app.failure([100,101,97,100,108,105,110,101,32,101,120,99,101,101,100,101,100,10],124); }
+    if r.stdout_truncated || r.stderr_truncated { return app.failure([111,117,116,112,117,116,32,105,110,99,111,109,112,108,101,116,101,10],125); }
+    if !r.has_exit_code || r.exit_code < 0 || r.exit_code > 255 || (!r.success && r.exit_code == 0) {
+        return app.failure([105,110,99,111,109,112,108,101,116,101,32,112,114,111,99,101,115,115,32,111,98,115,101,114,118,97,116,105,111,110,10],126);
+    }
+    return app.ApplicationExit { stdout: r.stdout, stderr: r.stderr, exit_code: r.exit_code };
+}

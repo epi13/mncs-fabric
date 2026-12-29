@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.run_job",
+  "source": "../programs/run_job.mncs",
+  "module": "mncs.fabric.run_job.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["../src"],
+  "environment_keys": ["PATH", "XDG_RUNTIME_DIR"],
+  "required_capabilities": ["compiler"]
+}

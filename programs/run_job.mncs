@@ -1,0 +1,30 @@
+mncs 0.19;
+module mncs.fabric.run_job.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.fabric.run_app.v1 as job;
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    if !app.context_is_bounded(ctx) || ctx.environment_count == 0 || ctx.environment_count > 2 {
+        return app.failure([105,110,118,97,108,105,100,32,119,111,114,107,101,114,32,99,111,110,116,101,120,116,10],2);
+    }
+    let args: [[byte; up_to 1024]; up_to 256] = job.arguments(ctx.argv);
+    if args.len == 0 { return app.failure([101,120,112,101,99,116,101,100,32,98,97,116,99,104,32,111,114,32,115,99,114,97,116,99,104,32,97,110,100,32,97,116,32,109,111,115,116,32,111,110,101,32,103,117,101,115,116,32,97,114,103,117,109,101,110,116,10],2); }
+    let path: proc.EnvironmentEntry = proc.EnvironmentEntry {key: ctx.environment[0].key, value: ctx.environment[0].value};
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: [109,110,99,115,45,103,101,110,49,48], argv: args, argv_count: args.len, current_dir: ctx.current_dir,
+        environment: [path], environment_count: 1,
+        resources: proc.ProcessResourceEnvelope {memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0},
+        stdin: ctx.stdin, stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 300000
+    };
+    if ctx.environment_count == 1 { return job.finish(process_run(req)); }
+    let runtime: proc.EnvironmentEntry = proc.EnvironmentEntry {key: ctx.environment[1].key, value: ctx.environment[1].value};
+    let full: proc.ProcessRequest = proc.ProcessRequest {..req, environment: [path,runtime], environment_count: 2};
+    return job.finish(process_run(full));
+}

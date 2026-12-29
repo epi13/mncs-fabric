@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.test_guest",
+  "source": "../guest.mncs",
+  "module": "mncs.fabric.test_guest.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["../../../../../mncs-stdlib/library"],
+  "environment_keys": [],
+  "required_capabilities": []
+}

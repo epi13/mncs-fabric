@@ -3,6 +3,9 @@ module mncs.fabric.tests.agent;
 use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.fabric.agent.v1 as agent;
+use mncs.fabric.console.v1 as con;
+use mncs.fabric.run_app.v1 as job;
+use mncs.std.process.v1 as proc;
 
 test transfer_and_binding() -> (result: TestResult) {
     let ok: bool = agent.step(1, 1, 0, 1, 2097152, 120000) == 1
@@ -21,4 +24,63 @@ test uncertain_work_is_never_reissued() -> (result: TestResult) {
         && agent.step(2, 3, 5, 1, 0, 0) == 0
         && agent.step(10, 0, 0, 1, 4097, 4096) == 3;
     return from_assertion(equals_bool(true, ok, 80128));
+}
+
+// The compiler cannot interpret a guest argument as a grant. Foreground
+// must never downgrade to a captured process on a headless worker.
+test run_app_authority() -> (result: TestResult) {
+    let batch: [[byte; up_to 1024]; up_to 256] = job.arguments([[98,97,116,99,104],[45,45,103,114,97,110,116,45,116,101,114,109,105,110,97,108]]);
+    let scratch: [[byte; up_to 1024]; up_to 256] = job.arguments([[115,99,114,97,116,99,104],[118,116]]);
+    let ok: bool = job.arguments([]).len == 0
+        && job.arguments([[102,111,114,101,103,114,111,117,110,100]]).len == 0
+        && job.arguments([[98,97,116,99,104],[1],[2]]).len == 0
+        && job.arguments([[98,97,116,99,104]]).len == 6 && job.arguments([[115,99,114,97,116,99,104]]).len == 8
+        && batch.len == 7 && batch[0] == [114,117,110,45,97,112,112] && batch[1] == [97,112,112,115,47,106,111,98,46,106,115,111,110]
+        && batch[5] == [45,45] && batch[6] == [45,45,103,114,97,110,116,45,116,101,114,109,105,110,97,108]
+        && scratch.len == 9 && scratch[5] == [45,45,103,114,97,110,116,45,102,115]
+        && scratch[6] == [102,115,95,114,111,111,116,61,115,99,114,97,116,99,104] && scratch[7] == [45,45] && scratch[8] == [118,116];
+    return from_assertion(equals_bool(true, ok, 80129));
+}
+
+test run_app_preserves_failure() -> (result: TestResult) {
+    let r: proc.ProcessResult = proc.ProcessResult {
+        exit_code: 0, has_exit_code: true, success: true, timed_out: false,
+        stdout: [65], stderr: [66], stdout_truncated: false, stderr_truncated: false, duration_ms: 1
+    };
+    let ok: bool = job.finish(r).exit_code == 0 && job.finish(r).stdout == [65]
+        && job.finish(r).stderr == [66]
+        && job.finish(proc.ProcessResult { ..r, success: false, exit_code: 4 }).exit_code == 4
+        && job.finish(proc.ProcessResult { ..r, success: false }).exit_code == 126
+        && job.finish(proc.ProcessResult { ..r, timed_out: true }).exit_code == 124
+        && job.finish(proc.ProcessResult { ..r, has_exit_code: false }).exit_code == 126
+        && job.finish(proc.ProcessResult { ..r, stdout_truncated: true }).exit_code == 125
+        && job.finish(proc.ProcessResult { ..r, stderr_truncated: true }).exit_code == 125;
+    return from_assertion(equals_bool(true, ok, 80130));
+}
+
+test private_console_protocol() -> (result: TestResult) {
+    let opening: con.Opening = con.Opening { lease: 7, private_console: true, columns: 80, rows: 24,
+        input_mode: 503, output_mode: 3, initial: [72,101,108,108,111,32,119,111,114,108,100] };
+    let s: con.Session = con.begin_write(opening);
+    let paint: con.Screen = con.Screen { lease: 7, sequence: 1, elapsed_ms: 30, delivered: 0, text: [77,78,67,83,32,87,82,73,84,69] };
+    let edit: con.Decision = con.advance(s,paint);
+    let wait: con.Screen = con.Screen { ..paint, sequence: 2, delivered: 3, text: [49,50,47,49,50] };
+    let pending: con.Decision = con.advance(edit.state,wait);
+    let saved: con.Screen = con.Screen { ..wait, sequence: 3, text: [49,50,47,49,50,32,83,97,118,101,100] };
+    let quit: con.Decision = con.advance(pending.state,saved);
+    let done: con.Closing = con.Closing { lease: 7, delivered: 4, exited: true, exit_code: 0, timed_out: false,
+        observed_modes: true, input_mode: 503, output_mode: 3, complete_file: true, saved: [72,101,108,108,111,32,119,111,114,108,100,33] };
+    let ok: bool = con.begin_write(con.Opening { ..opening, private_console: false }).phase == 0
+        && edit.keys == [5,33,19] && pending.keys.len == 0 && quit.keys == [17]
+        && con.advance(edit.state,paint).state.phase == 0
+        && con.advance(s,con.Screen { ..paint, lease: 8 }).state.phase == 0
+        && con.advance(s,con.Screen { ..paint, elapsed_ms: 120000 }).state.phase == 0
+        && con.advance(edit.state,con.Screen { ..wait, delivered: 2 }).state.phase == 0
+        && !con.verified(pending.state,done) && con.verified(quit.state,done)
+        && !con.verified(quit.state,con.Closing { ..done, input_mode: 0 })
+        && !con.verified(quit.state,con.Closing { ..done, output_mode: 0 })
+        && !con.verified(quit.state,con.Closing { ..done, saved: [72,101,108,108,111,32,119,111,114,108,100,33,10] })
+        && !con.verified(quit.state,con.Closing { ..done, timed_out: true })
+        && !con.verified(quit.state,con.Closing { ..done, exit_code: 1 });
+    return from_assertion(equals_bool(true, ok, 80131));
 }

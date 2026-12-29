@@ -1,0 +1,11 @@
+mncs 0.19;
+module mncs.fabric.test_guest.v1;
+use mncs.std.application.v1 as app;
+
+// An option-looking literal must arrive as data in the guest.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit) {
+    if ctx.argv_count != 1 || ctx.argv[0] != [45,45,103,114,97,110,116,45,102,115] {
+        return app.failure([65,82,71,86,10], 4);
+    }
+    return app.success(ctx.stdin);
+}

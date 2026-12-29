@@ -1,0 +1,63 @@
+mncs 0.19;
+module mncs.fabric.console.v1;
+
+use mncs.std.byte_search.v1 as search;
+
+// Qualification policy only. The transport must obtain observations from
+// its own private console and scratch directory, never the app's receipt.
+// Phase 0 refuses, 1 waits for first paint, 2 waits for the saved frame,
+// 3 waits for process exit. A provider writes each emitted packet once.
+record Session {
+    lease: u64, phase: u64, sequence: u64, input_mode: u64, output_mode: u64
+}
+record Decision { state: Session, keys: [byte; up_to 16] }
+record Opening {
+    lease: u64, private_console: bool, columns: u64, rows: u64,
+    input_mode: u64, output_mode: u64, initial: [byte; up_to 1024]
+}
+record Screen {
+    lease: u64, sequence: u64, elapsed_ms: u64, delivered: u64, text: [byte; up_to 1024]
+}
+record Closing {
+    lease: u64, delivered: u64, exited: bool, exit_code: i64, timed_out: bool,
+    observed_modes: bool, input_mode: u64, output_mode: u64,
+    complete_file: bool, saved: [byte; up_to 1024]
+}
+
+fn begin_write(o: Opening) -> (result: Session) {
+    let ready: bool = o.lease != 0 && o.private_console && o.columns == 80 && o.rows == 24
+        && o.initial == [72,101,108,108,111,32,119,111,114,108,100];
+    return Session { lease: o.lease, phase: select(ready,1,0), sequence: 0,
+        input_mode: o.input_mode, output_mode: o.output_mode };
+}
+
+fn contains(text: [byte; up_to 1024], marker: [byte; up_to 64]) -> (result: bool) {
+    let hits: search.SearchState = search.feed(search.prepare(marker,false),search.begin(),text);
+    return hits.valid && hits.count > 0;
+}
+
+// Each observation is the title and status rows of one screen, not a stream fragment.
+// A stale screen or a partial key write invalidates the attempt.
+fn advance(s: Session, f: Screen) -> (result: Decision) {
+    if s.lease == 0 || f.lease != s.lease || f.elapsed_ms >= 120000
+        || s.sequence >= 1024 || f.sequence != s.sequence + 1
+        || s.phase < 1 || s.phase > 3
+        || f.delivered != select(s.phase == 1,0,select(s.phase == 2,3,4)) {
+        return Decision { state: Session { ..s, phase: 0 }, keys: [] };
+    }
+    let current: Session = Session { ..s, sequence: f.sequence };
+    if s.phase == 1 && contains(f.text,[77,78,67,83,32,87,82,73,84,69]) {
+        return Decision { state: Session { ..current, phase: 2 }, keys: [5,33,19] };
+    }
+    if s.phase == 2 && contains(f.text,[49,50,47,49,50]) && contains(f.text,[83,97,118,101,100]) {
+        return Decision { state: Session { ..current, phase: 3 }, keys: [17] };
+    }
+    return Decision { state: current, keys: [] };
+}
+
+fn verified(s: Session, c: Closing) -> (result: bool) {
+    return s.phase == 3 && s.sequence >= 2 && s.sequence <= 1024 && s.lease != 0
+        && c.lease == s.lease && c.delivered == 4 && c.exited && c.exit_code == 0
+        && !c.timed_out && c.observed_modes && s.input_mode == c.input_mode
+        && s.output_mode == c.output_mode && c.complete_file && c.saved == [72,101,108,108,111,32,119,111,114,108,100,33];
+}

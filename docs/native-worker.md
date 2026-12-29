@@ -70,3 +70,56 @@ Absent installations keep the original minimal PATH and advertise no
 Gen-10 capability. The capability indicates tool discovery. Verify the
 returned test classification, fallback flag and artifact hash before
 treating a run as qualified.
+
+## Staged Gen-10 application execution
+
+The MNCS entry [run-app.json](../apps/run-app.json) runs one staged
+application with the Linux Gen-10 process provider. It is a local executor
+for a trusted worker to invoke **after** bundle verification and reservation.
+It does not authenticate a peer, issue a Fabric receipt or update the deployed
+Windows agent. Do not advertise a remote run-app capability based on this
+entry alone.
+
+Use a private job directory as the working directory. Stage a trusted
+descriptor as `apps/job.json`, with sources and libraries at the paths
+declared by that descriptor. Only use operator-approved inputs and a
+trusted PATH containing mncs-gen10. The runtime resolves source paths,
+so descriptor contents and the complete dependency closure need approval.
+The process grant does not sandbox compiler reads. Never use an uploaded
+launcher or an executable search directory writable by a job.
+
+From the Fabric checkout with a sibling Stdlib, the following exercises
+the no-grant profile. The guest checks that the option-looking argument
+arrives after the compiler's argument separator and echoes stdin.
+
+```sh
+fabric=$PWD
+cd tests/fixtures/run-app
+printf 'native batch\n' | mncs-gen10 run-app "$fabric/apps/run-app.json" \
+  --library "$fabric/../mncs-stdlib/library" --no-cache \
+  --grant-process compiler=mncs-gen10 --step-budget 20000000 -- batch --grant-fs
+```
+
+The worker selects `batch` or `scratch`. The latter requires a fresh,
+operator-created, non-symlink directory named `scratch` in the job root.
+It grants only that directory as fs_root. Either profile accepts zero or
+one guest argument and at most 1,024 bytes of stdin. The inner application
+gets 128 million steps, a five-minute process deadline, no compiler cache
+and 1,024 bytes per output stream. The process deadline excludes startup
+of the outer launcher. A timeout returns 124, truncated output returns 125
+and an incomplete exit observation returns 126. Preserve the child status
+and both streams on ordinary completion. Do not retry uncertain jobs.
+
+### Foreground qualification
+
+[Console policy](../src/fabric/console.mncs) describes the mncs-write
+foreground fixture. Only a private screen and input buffer owned by the
+provider are eligible. The provider must issue the lease, report both
+original console modes and the actual initial note, then submit fresh
+title and status rows with sequential IDs, elapsed milliseconds and the
+cumulative number of confirmed key writes. Send each decision once to
+that private input buffer. Any write failure terminates the attempt.
+Check both modes on the original handles after exit, read the complete
+note independently and close the lease even on failure. A guest cannot
+supply its own observations. The MNCS tests exercise synthetic observations
+only. There is no Windows console provider behind this policy yet.
