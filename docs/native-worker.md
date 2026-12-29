@@ -197,3 +197,11 @@ The policy depends on trusted transport, staging and reservation observations.
 The current Control adapter rejects run-app before transfer and the deployed
 worker only accepts a verified Python entry. Neither is modified by this
 policy. Both need to negotiate the operation before enabling dispatch.
+
+### Dedicated Windows worker effect
+
+[Build and invocation contract](../providers/win64/README.md) describes
+the MNCS-generated Win64 executor for negotiated command 8. It uses a
+binary result pipe. This operation requires a supervisor that calls
+foreground.command after reservation and binds the result to the job.
+It is not enabled by the presence of the Gen-10 compiler alone.

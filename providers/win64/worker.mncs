@@ -1,0 +1,54 @@
+mncs 0.19;
+module mncs.fabric.win_worker.v1;
+use mncs.std.application.v1 as app;
+use mncs.platform.win_pipe.v1 as pipe;
+use mncs.platform.win_abi.v1 as w;
+use mncs.platform.win_console.v1 as console;
+use mncs.platform.win_process.v1 as proc;
+
+record PagedApplicationExit {
+    exit_code: i64, stderr: [byte; up_to 1024],
+    stdout: [[byte; up_to 4096]; up_to 3]
+}
+
+// This image is the effect of one admitted foreground request. Its controller
+// owns the job directory and reservation. Do not accept an executable, shell,
+// grants, keys or guest arguments from the job.
+fn code() -> (result: w.Code) {
+    let out: w.Code = pipe.capture(w.start());
+    let child: w.Code = proc.launch(console.attach(proc.note(out)));
+    let input: w.Code = console.drive(console.drive(child,true),false);
+    let ended: w.Code = w.save(w.call(proc.wait_exit(input),24,[]),3048);
+    let checked: w.Code = proc.check_note(console.restored(ended));
+    let closed: w.Code = w.require(w.call(checked,17,[w.handle(2520)]),84);
+
+    // Every failed Win32 precondition jumps to 3500 with the stage in EDI.
+    // ExitProcess(stage) without releasing any partial observation.
+    // The diagnostic area doubles as path scratch during launch. Require
+    // both complete reads so that no path bytes reach the result pipe.
+    let top: w.Code = w.call(closed,13,[w.handle(2288),w.addr(3072),160,0,w.addr(2536)]);
+    let rows: w.Code = w.equal(w.require(top,92),2536,160,93);
+    let bottom: w.Code = w.call(rows,13,[w.handle(2288),w.addr(3232),320,14*65536,w.addr(2536)]);
+    let clean: w.Code = w.equal(w.require(bottom,94),2536,320,95);
+    let skip: w.Code = w.jump(clean,3520);
+    let failed: w.Code = w.call(w.emit(w.at(skip,3500),[137,249]),0,[]);
+    let success: w.Code = w.at(failed,3520);
+
+    // Reopen independently after exit. Keep the exact note adjacent to the
+    // 952-byte observation. Reading 13 detects an unexpected suffix.
+    let file: w.Code = proc.open(success,2050,2147483648,3,2520,85);
+    let readback: w.Code = w.require(w.call(file,18,[w.handle(2520),w.addr(3552),13,w.addr(3608),0]),86);
+    let size: w.Code = w.equal(readback,3608,12,87);
+    let text: w.Code = w.equal(w.equal(w.equal(size,3552,1819043144,88),3556,1870078063,89),3560,560229490,90);
+    let done: w.Code = w.require(w.call(text,17,[w.handle(2520)]),91);
+    return w.call(pipe.send(done,2600,964),0,[0]);
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: PagedApplicationExit) {
+    let c: w.Code = code();
+    if !c.ok || ctx.argv_count != 0 || ctx.stdin.len != 0 {
+        return PagedApplicationExit { exit_code: 2, stderr: [69,10], stdout: [] };
+    }
+    return PagedApplicationExit { exit_code: 0, stderr: [],
+        stdout: [pipe.header(),c.bytes,pipe.data(console.data())] };
+}

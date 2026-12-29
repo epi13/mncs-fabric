@@ -53,3 +53,14 @@ test receipt_must_match_authenticated_job_and_file() -> (result: TestResult) {
         && !fg.accepted(b,fg.Receipt { ..r, observation: [] })
         && !fg.accepted(b,fg.Receipt { ..r, note: [72,101,108,108,111,32,119,111,114,108,100] }),33003));
 }
+
+test worker_binary_frame_requires_exact_independent_note() -> (result: TestResult) {
+    let zero: [byte;965] = [0;965];
+    let body: [byte;965] = copy_span(zero,0,fixture(),0,952);
+    let note: [byte;12] = [72,101,108,108,111,32,119,111,114,108,100,33];
+    let full: [byte;965] = copy_span(body,952,note,0,12);
+    let changed: [byte;965] = replace(full,963,63);
+    return from_assertion(equals_bool(true,fg.frame_ok(full[0..964],9)
+        && !fg.frame_ok(full[0..964],0) && !fg.frame_ok(changed[0..964],9)
+        && !fg.frame_ok(full[0..963],9) && !fg.frame_ok(full,9),33004));
+}
