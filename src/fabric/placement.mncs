@@ -224,7 +224,8 @@ fn evaluate_worker(
     // 9. Capability matching (including direct MNCSVM01 bytecode mode bit 256 if requested).
     let mode_cap: u64 = select(wl.execution_mode == 0, 256, select(wl.execution_mode == 1, 64, 128));
     let full_required: u64 = wl.required_caps | mode_cap;
-    if (w.cap_bits & full_required) != full_required {
+    let available: u64 = map_capabilities(w.cap_bits, w.provenance_class == 0, wl.execution_mode < 2 && (w.cap_bits & 64) == 64);
+    if (available & full_required) != full_required {
         return PlacementDecision {
             admitted: false,
             reason_code: 8,
@@ -260,7 +261,7 @@ fn evaluate_worker(
         };
     }
 
-    let pref_hits: u64 = popcount_u64(w.cap_bits & wl.preferred_caps);
+    let pref_hits: u64 = popcount_u64(available & wl.preferred_caps);
     return PlacementDecision {
         admitted: true,
         reason_code: 0,
@@ -270,4 +271,12 @@ fn evaluate_worker(
         is_emulated: is_emulated,
         worker_id_hex: w.worker_id_hex
     };
+}
+
+// Virtual bit 15 is derived, never accepted directly from an inventory.
+// Only a fresh worker-observed native execution may satisfy map requests.
+fn map_capabilities(bits: u64, worker_observed: bool, native: bool) -> (result: u64) {
+    let base: u64 = bits & 18446744073709494271;
+    if !worker_observed || !native || (bits & 24576) == 0 { return base; }
+    return base | (bits & 24576) | 32768;
 }

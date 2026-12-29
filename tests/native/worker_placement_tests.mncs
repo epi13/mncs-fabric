@@ -5,6 +5,7 @@ module mncs.fabric.tests.worker_placement;
 use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.fabric.worker.v1 as fw;
+use mncs.fabric.gpu.v1 as gpu;
 use mncs.fabric.placement.v1 as fp;
 
 test enrollment_mgmt_and_windows() -> (result: TestResult) {
@@ -125,4 +126,25 @@ test capability_placement_positive_and_negative() -> (result: TestResult) {
         && !d_rev.admitted && d_rev.reason_code == 12;
 
     return from_assertion(equals_bool(true, ok, 60102));
+}
+
+test map_requires_observed_native_backend() -> (result: TestResult) {
+    let base: fw.WorkerRecord = fw.make_worker([43], 2, 1000, 4096, 16384, 4, false);
+    let w: fw.WorkerRecord = fw.WorkerRecord { ..base, cap_bits: base.cap_bits | 8192 };
+    let workload: fp.WorkloadSpec = fp.WorkloadSpec {
+        required_caps: 32768, preferred_caps: 8192, execution_mode: 0,
+        min_mem_mib: 128, min_storage_mib: 64, replicas: 1, priority: 0,
+        idempotent_safe: true, authority_valid: true, authority_revoked: false, authority_expired: false
+    };
+    let good: fp.PlacementDecision = fp.evaluate_worker(w, workload, 1050, 600);
+    let absent: fp.PlacementDecision = fp.evaluate_worker(base, workload, 1050, 600);
+    let stale: fp.PlacementDecision = fp.evaluate_worker(w, workload, 5000, 600);
+    return from_assertion(equals_bool(true,
+        good.admitted && good.preference_hits == 1 && !absent.admitted && !stale.admitted
+        && fp.map_capabilities(32768, true, true) == 0
+        && fp.map_capabilities(8192, false, true) == 0
+        && fp.map_capabilities(8192, true, false) == 0
+        && fp.map_capabilities(16384, true, true) == 49152
+        && gpu.choose_gpu([4, 1, 2, 2]) == 2 && gpu.choose_gpu([4, 0]) == 128
+        && gpu.choose_gpu([6]) == 0, 60199));
 }

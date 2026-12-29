@@ -1,0 +1,19 @@
+mncs 0.19;
+module mncs.fabric.gpu.v1;
+
+// The consumer supplies a bounded list of actual probe outcomes from the
+// current session. Zero is unavailable, 1 integrated, 2 discrete, 3 virtual,
+// 6 VC4. First equal rank wins. Never return a CPU as a GPU.
+record GpuPick { index: u64, score: u64 }
+
+fn choose_gpu(probes: [byte; up_to 128]) -> (result: u64) {
+    iterate i over probes carrying best: GpuPick = GpuPick { index: 128, score: 0 } {
+        let kind: u64 = probes[i] as u64;
+        let score: u64 = select(kind == 2, 4, select(kind == 1, 3, select(kind == 3, 2, select(kind == 6, 1, 0))));
+        next best = GpuPick {
+            index: select(score > best.score, i, best.index),
+            score: select(score > best.score, score, best.score)
+        };
+    }
+    return best.index;
+}

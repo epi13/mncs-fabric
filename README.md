@@ -462,3 +462,20 @@ From the maintenance/admin-fleet-reads branch, run
 Use `mncs-fabric fleet list --admin-socket "$HOME/.local/state/mncs-fabric/controller-admin.sock"`
 or `fleet status WORKER_ID` with the same option for controller observations.
 Without either socket, list and status read the offline lifecycle ledger.
+
+### Portable GPU placement
+
+Native WorkloadSpec callers can require bit 32768 for a qualified byte-map
+backend or prefer it when CPU execution is explicitly acceptable. The placement
+relation derives that bit from worker-observed Vulkan (8192) or VC4 (16384)
+execution under native mode. A loader, a device name, an operator assertion or
+a CUDA capability alone cannot satisfy it. Refresh those bits only after
+successful checked execution in the same worker context. Clear on driver,
+session or containment change. Existing lease, slot, provenance, authority
+and resource checks still apply.
+
+For the persistent compatibility client, mncs.fabric.gpu.v1::choose_gpu ranks
+a bounded vector of current successful probes. The caller must bind each
+position to its approved worker and current session, recheck before dispatch
+and validate the result. 128 means no candidate. This is an opt-in consumer
+policy, not a controller upgrade or evidence of accelerator access.
