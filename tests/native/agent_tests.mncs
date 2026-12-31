@@ -150,3 +150,12 @@ test retirement_excludes_current_and_fallback() -> (result: TestResult) {
         && agent.step(17,0,0,0,0,0)==0;
     return from_assertion(equals_bool(true,ok,80403));
 }
+test follower_window_and_ownership() -> (result: TestResult) {
+    let ok:bool=agent.step(18,0,1,1,0,60)==1 && agent.step(18,0,1,1,60,60)==0
+        && agent.step(18,0,1,0,1,60)==0 && agent.step(18,0,0,1,1,60)==0
+        && agent.step(18,0,2,1,61,60)==2 && agent.step(18,1,2,1,61,60)==2
+        && agent.step(18,2,2,1,61,60)==3 && agent.step(18,2,1,1,1,60)==0
+        && agent.step(18,3,0,1,0,0)==0 && agent.step(18,3,2,1,0,0)==4
+        && agent.step(18,3,1,1,0,0)==5;
+    return from_assertion(equals_bool(true,ok,80404));
+}

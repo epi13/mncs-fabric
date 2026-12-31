@@ -1,0 +1,18 @@
+[Unit]
+Description=MNCS signed OS release follower for %i
+After=mncs-fabric-controller.service
+Wants=mncs-fabric-controller.service
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=%h/.config/mncs-fabric/follower-%i.env
+WorkingDirectory=%h/.local/state/mncs-fabric/follow-%i
+ExecStart=/usr/bin/flock -n -F follower.lock %h/.local/share/mncs-fabric/release-follower worker.release.follow %h/.local/state/mncs-fabric/controller-admin.sock %i ${MEMBER} ${CHANNEL} ${TRUST}
+NoNewPrivileges=yes
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

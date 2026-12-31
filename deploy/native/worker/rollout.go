@@ -92,7 +92,7 @@ func runRollout(args []string) {
 			sig := read(str(step["signature"]))
 			check(id(sig) == step["signature_digest"])
 			uploadFile(socket, worker, member, str(o["boot"]), str(step["target"]), str(step["file"]), sig, str(step["archive"]))
-			if !followRelease(socket, worker, member, step, source, attempt) {
+			if !followRelease(socket, worker, member, step, source, attempt, nil) {
 				break
 			}
 		}
@@ -101,7 +101,7 @@ func runRollout(args []string) {
 	}
 }
 
-func followRelease(socket, worker, member string, s, source obj, attempt uint64) bool {
+func followRelease(socket, worker, member string, s, source obj, attempt uint64, journal *progress) bool {
 	start := source["observation"].(obj)
 	phase := uint64(1)
 	deadline := time.Now().Add(35 * time.Minute)
@@ -109,12 +109,26 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 	var stable time.Time
 	var trialSession uint64
 	var passed bool
+	if journal != nil {
+		phase, trial, trialSession, passed = journal.Phase, journal.Trial, journal.Session, journal.Selector
+		deadline = time.Unix(journal.Deadline, 0)
+	}
+	record := func(label string, r obj) {
+		if journal != nil {
+			journal.Phase, journal.Trial, journal.Session, journal.Selector = phase, trial, trialSession, passed
+			journal.checkpoint(label, r)
+		}
+		recordBoot(label, r)
+	}
 	for time.Now().Before(deadline) {
 		time.Sleep(3 * time.Second)
 		r, o := observed(socket, worker, member)
 		if o == nil {
 			stable = time.Time{}
 			continue
+		}
+		if journal != nil {
+			check(r["release_claim"] == journal.Claim)
 		}
 		boot := str(o["boot"])
 		if s["release_id"] != nil {
@@ -133,7 +147,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 			if phase == 1 && o["handoff"] != "" {
 				phase = mncsStep(15, phase, 1, bit(o["archive"] == s["archive"] && o["handoff"] == s["signature_digest"]), 0, 0)
 				check(phase == 2)
-				recordBoot("delivered", r)
+				record("delivered", r)
 			}
 			continue
 		}
@@ -144,7 +158,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 				check(phase == 3)
 				trial = boot
 				trialSession = gen
-				recordBoot("trial", r)
+				record("trial", r)
 			}
 			check(boot == trial)
 			if phase == 3 {
@@ -164,16 +178,16 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 				reply := operatorRPC(socket, "worker.release.approve", obj{"schema_version": promotionSchema, "worker_id": worker, "membership_id": member, "slot": s["target"], "boot": trial, "archive": s["archive"], "signature": string(sig)})
 				check(reply["boot"] == trial && reply["approval"] == s["approval_digest"])
 				phase = 4
-				recordBoot("authorized", r)
+				record("authorized", r)
 			}
 			if phase == 4 && o["checked"] == s["target"] {
 				phase = mncsStep(15, phase, 2, bit(o["approval"] == s["approval_digest"]), 0, 1)
 				check(phase == 5)
-				recordBoot("checked", r)
+				record("checked", r)
 			}
 			if phase == 5 && !passed && o["promoted"] == s["target"] {
 				passed = true
-				recordBoot("selector", r)
+				record("selector", r)
 			}
 			continue
 		}
@@ -181,7 +195,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 			if o["hdmi"] != "enabled" {
 				continue
 			}
-			recordBoot("retry", r)
+			record("retry", r)
 			return true
 		}
 		check(phase == 5 && boot != trial && gen > trialSession && o["trial"] == false && o["handoff"] == "")
@@ -190,12 +204,12 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 		}
 		if o["slot"] == start["slot"] {
 			check(mncsStep(15, phase, 4, bit(!passed), 0, 0) == 7)
-			recordBoot("rollback", r)
+			record("rollback", r)
 			check(s["expect"] == "rollback")
 			return false
 		}
 		check(mncsStep(15, phase, 3, bit(o["slot"] == s["target"] && o["archive"] == s["archive"]), 0, bit(passed)) == 6)
-		recordBoot("promoted", r)
+		record("promoted", r)
 		check(s["expect"] == "promote")
 		return false
 	}

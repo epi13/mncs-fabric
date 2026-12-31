@@ -94,3 +94,9 @@ test trial_admission() -> (result: TestResult) {
         && svc.transition(17,0,1,1,100,0)==0;
     return from_assertion(equals_bool(true,ok,80401));
 }
+test maintenance_requires_admin() -> (result: TestResult) {
+    let ok:bool=svc.transition(1,2,41,1,0,30000)==41 && svc.transition(1,2,42,1,0,30000)==42
+        && svc.transition(1,1,41,1,0,30000)==0 && svc.transition(1,1,42,1,0,30000)==0
+        && svc.transition(1,2,41,0,0,30000)==0 && svc.transition(1,2,43,1,0,30000)==0;
+    return from_assertion(equals_bool(true,ok,80405));
+}

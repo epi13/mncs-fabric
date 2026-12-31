@@ -452,3 +452,33 @@ agree with the source, target, fallback and boot transitions before
 the plan can progress. The original rollout format still forbids reuse.
 The worker has no new privileged command. Only the independently signed
 Alpine receiver can retire the fixed third slot or restart the board.
+
+### Continuous release follower
+
+The Linux controller companion runs worker.release.follow SOCKET WORKER
+MEMBER CHANNEL TRUST under a per-worker flock and a private working
+directory. Every twenty seconds it looks up CHANNEL/<current intent hash
+in lowercase hex>/offer.json. Each immutable directory is one transition.
+Publish with a same-filesystem rename after all files are ready. The
+operator supplies the channel, enrollment and allowed signers out of band.
+The follower never requests a signing key.
+
+Sign offer.json verbatim in namespace mncs-fabric-follow-v1. Fields are
+schema_version (mncs-fabric.follow.v1), worker, membership_id, start,
+fallback, target, source_id, release_id, archive, signature_digest,
+approval_digest, opens and closes. Use integer UTC epoch seconds in a
+half-open admission window. Include offer.json.sig, release.gz,
+release.gz.sig, intent and intent.sig. The five identities use sha256:
+plus lowercase hex and cover old intent, new intent, archive, archive
+signature and intent signature respectively. Only promotions are followed.
+
+Native worker event 18 controls admission and continuation. Admin routes
+41 and 42 atomically claim a fresh idle worker and restore scheduling
+only for the owning offer after an acknowledged normal boot. A manual
+mode change cancels ownership. The journal persists the upload tuple,
+trial, approval, selector, deadline and retry count. A restart reuses
+the controller cursor and observes the same trial. Successful offers
+become done-<source>.json. Keep published files immutable through finish.
+A rollback, deadline or missing evidence requires review. Stop the unit
+before manual reconciliation. A closed window prevents new starts and
+does not interrupt an admitted transition.

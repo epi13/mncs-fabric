@@ -594,3 +594,21 @@ attestation or permission to promote. The local boot policy bounds resets
 during a controller outage. Losing contact after a successful heartbeat
 must not restart an active workload. These controls do not cover physical
 media replacement or a compromised privileged receiver.
+
+### Unattended release admission
+
+The follower is a trusted local admin client. It uses a read-only-in-use
+producer channel with fixed filenames and an independently configured
+trust file. Only the trusted publisher should have write access. Verify
+the detached offer, archive and approval before draining. Pin the worker,
+enrollment, source, expected fallback, target, incoming intent and byte
+digests. Persist consumed sources to prevent cycles. The clock and local
+journal are trusted. No remote administration listener is added.
+
+Claim and finish are admin-only. Claim checks the window and current boot,
+rejects outstanding jobs and drains in the same database transaction.
+An explicit operator drain, resume, quarantine or revocation invalidates
+the claim. Finish cannot release an unrelated hold. Service failures can
+delay an upgrade or leave a worker drained for review. A missed selector
+receipt is never reconstructed from a later boot. These observations
+are operational evidence, not independent attestation.

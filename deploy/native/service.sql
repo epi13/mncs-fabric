@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS nodes(
  seen INTEGER DEFAULT 0, description TEXT, direct INTEGER DEFAULT 0,
  probing TEXT, probe_at INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0, mode TEXT DEFAULT 'ACTIVE'
 );
+CREATE TABLE IF NOT EXISTS release_claims(worker TEXT PRIMARY KEY,member TEXT,claim TEXT,release_id TEXT,archive TEXT);
 CREATE TABLE IF NOT EXISTS replay(id TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS uploads(
  id TEXT PRIMARY KEY,bundle TEXT,archive TEXT,total INTEGER,block INTEGER,n INTEGER,
@@ -145,6 +146,7 @@ CREATE TEMP VIEW routing AS SELECT *,step6(1,kind,CASE op
  WHEN 'worker.generation.authorize' THEN 36 WHEN 'worker.generation.status' THEN 37
  WHEN 'worker.release.begin' THEN 38 WHEN 'worker.release.chunk' THEN 39
  WHEN 'worker.release.approve' THEN 40
+ WHEN 'worker.release.claim' THEN 41 WHEN 'worker.release.finish' THEN 42
  ELSE 0 END,
  b->>'schema_version'='mncs-fabric.service-request.v0.1' AND json_type(b,'$.arguments')='object'
  AND length(CAST(a AS BLOB))<=65536 AND (SELECT count(*) FROM json_each(a))<=32
@@ -429,6 +431,7 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  AND step6(15,0,1,1,length(CAST(a->>'signature' AS BLOB)),1)=1
  AND NOT EXISTS(SELECT 1 FROM generation_offers WHERE worker=r.id AND boot=r.boot);
  INSERT INTO answer SELECT json_object('worker_id',n.id,'membership_id',n.member,
+ 'release_claim',(SELECT claim FROM release_claims WHERE worker=n.id AND member=n.member),
  'mode',n.mode,'session_generation',n.generation,'observed_at',n.seen,
  'observation',json(n.description->'os_generation'),'authorized_at',o.issued,
  'authorization_digest',CASE WHEN o.signature IS NOT NULL THEN digest(o.signature) END),NULL
@@ -547,6 +550,39 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  UPDATE jobs SET phase=CASE phase WHEN 5 THEN 7 ELSE 8 END,command=NULL,
  reason=CASE phase WHEN 5 THEN 'UNKNOWN: grant revoked during dispatch' ELSE 'grant revoked' END
  WHERE phase<=5 AND worker=(SELECT a->>'worker_id' FROM local WHERE route=15);
+ -- A conditional drain is atomic with the idle check. Ordinary operator
+ -- actions supersede ownership, even if they leave the node drained.
+ DELETE FROM release_claims WHERE worker=(SELECT a->>'worker_id' FROM local
+   WHERE route BETWEEN 15 AND 18 AND (route=15 OR length(trim(a->>'reason')) BETWEEN 1 AND 1024));
+ INSERT INTO release_claims
+ SELECT n.id,n.member,a->>'claim',a->>'release_id',a->>'archive'
+ FROM local JOIN nodes n ON n.id=a->>'worker_id'
+ WHERE route=41 AND n.enabled AND NOT n.revoked AND n.mode='ACTIVE'
+ AND n.member=a->>'membership_id' AND n.link>0 AND n.probing IS NULL
+ AND unixepoch()-n.seen BETWEEN 0 AND 15
+ AND n.description->>'$.os_generation.boot'=a->>'boot'
+ AND n.description->>'$.os_generation.release_id'=a->>'source_id'
+ AND n.description->>'$.os_generation.target'=a->>'target'
+ AND n.description->>'$.os_generation.online'=1 AND n.description->>'$.os_generation.stage'=40
+ AND n.description->>'$.os_generation.trial'=0 AND n.description->>'$.os_generation.handoff'=''
+ AND n.description->>'$.os_generation.hdmi'='enabled'
+ AND length(a->>'claim')=71 AND length(a->>'release_id')=71 AND length(a->>'archive')=71
+ AND json_type(a,'$.opens')='integer' AND json_type(a,'$.closes')='integer'
+ AND unixepoch()>=a->>'opens' AND unixepoch()<a->>'closes'
+ AND NOT EXISTS(SELECT 1 FROM jobs WHERE worker=n.id AND phase<=5)
+ ON CONFLICT(worker) DO NOTHING;
+ UPDATE nodes SET mode='DRAINED' WHERE changes()=1 AND id=(SELECT a->>'worker_id' FROM local WHERE route=41);
+ INSERT INTO answer SELECT json_object('claimed',changes()),NULL FROM local WHERE route=41;
+ UPDATE nodes SET mode='ACTIVE' WHERE mode='DRAINED' AND enabled AND NOT revoked AND link>0
+ AND unixepoch()-seen BETWEEN 0 AND 15 AND description->>'$.os_generation.online'=1
+ AND description->>'$.os_generation.trial'=0 AND description->>'$.os_generation.stage'=40
+ AND description->>'$.os_generation.hdmi'='enabled'
+ AND EXISTS(SELECT 1 FROM local JOIN release_claims c ON c.worker=a->>'worker_id'
+ WHERE route=42 AND c.worker=nodes.id AND c.member=nodes.member AND c.member=a->>'membership_id'
+ AND c.claim=a->>'claim' AND c.release_id=nodes.description->>'$.os_generation.release_id'
+ AND c.archive=nodes.description->>'$.os_generation.archive' AND nodes.description->>'$.os_generation.boot'=a->>'boot');
+ DELETE FROM release_claims WHERE changes()=1 AND worker=(SELECT a->>'worker_id' FROM local WHERE route=42);
+ INSERT INTO answer SELECT json_object('released',changes()),NULL FROM local WHERE route=42;
  UPDATE nodes SET mode=CASE (SELECT route FROM local) WHEN 16 THEN 'DRAINED' WHEN 17 THEN 'ACTIVE' ELSE 'QUARANTINED' END
  WHERE NOT revoked AND id=(SELECT a->>'worker_id' FROM local WHERE route BETWEEN 16 AND 18 AND length(trim(a->>'reason')) BETWEEN 1 AND 1024);
  INSERT INTO answer SELECT row,NULL FROM fleet,local WHERE route BETWEEN 16 AND 18 AND id=a->>'worker_id' AND changes()=1;

@@ -87,6 +87,18 @@ fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) 
     // Once the selector was authorized a failure is terminal.
     // A cycle may reclaim only a third slot. Phase and kind indicate
     // equality with the active slot and its protected fallback.
+    // Follower. A signed window controls admission only. Once admitted,
+    // finish the same transition even if the window closes mid-transfer.
+    // Phase 0 pending, 1 claimed, 2 observing, 3 promoted.
+    // Kind 1 active, 2 own drain, 0 operator hold or conflict.
+    if event == 18 {
+        if phase == 0 && kind == 1 && amount < limit { return 1; }
+        if phase <= 1 && kind == 2 { return 2; }
+        if phase == 2 && kind == 2 { return 3; }
+        if phase == 3 && kind == 2 { return 4; }
+        if phase == 3 && kind == 1 { return 5; }
+        return 0;
+    }
     if event == 17 {
         if phase == 0 && kind == 0 { return 1; }
         return 0;
