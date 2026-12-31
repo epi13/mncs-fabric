@@ -612,3 +612,8 @@ the claim. Finish cannot release an unrelated hold. Service failures can
 delay an upgrade or leave a worker drained for review. A missed selector
 receipt is never reconstructed from a later boot. These observations
 are operational evidence, not independent attestation.
+
+A measured offer binds the declared source and installed helper digest
+to the promotion intent. Missing or unequal measurements stop approval.
+These values are reported by the enrolled worker. They do not prove
+source equivalence against a malicious builder or compromised worker.

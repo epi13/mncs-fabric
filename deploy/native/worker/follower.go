@@ -98,6 +98,14 @@ func offer(dir, trust, worker, member, source string) (obj, string) {
 	p["approval"] = filepath.Join(dir, "intent.sig")
 	return p, id(data)
 }
+func measuredBuild(o, p obj) bool {
+	if p["source_digest"] == nil && p["reconnect_digest"] == nil {
+		return true
+	}
+	src, ok := p["source_digest"].(string)
+	helper, ok2 := p["reconnect_digest"].(string)
+	return ok && ok2 && validID(src) && validID(helper) && o["source_digest"] == src && o["reconnect_digest"] == helper
+}
 func verifyContent(p obj, trust string) {
 	for _, key := range []string{"signature", "approval"} {
 		path := str(p[key])
@@ -116,7 +124,11 @@ func verifyContent(p obj, trust string) {
 	intent := filepath.Join(filepath.Dir(path), "intent")
 	regular(intent, 1024)
 	b := read(intent)
-	check(id(b) == p["release_id"])
+	check(id(b) == p["release_id"] && measuredBuild(p, p))
+	if p["source_digest"] != nil {
+		suffix := "\nsource=" + str(p["source_digest"]) + "\nreconnect=" + str(p["reconnect_digest"]) + "\n"
+		check(bytes.HasSuffix(b, []byte(suffix)))
+	}
 	verifyFile(trust, "mncs-alpine-promotion-v1", str(p["approval"]), bytes.NewReader(b))
 }
 func admission(p, r, o obj, now uint64) bool {
@@ -219,6 +231,7 @@ func tick(args []string) string {
 		followRelease(socket, worker, member, p, j.Source, j.Attempt, j)
 		return j.Event
 	case 4, 5:
+		check(measuredBuild(o, p))
 		check(o["boot"] == j.Last["observation"].(obj)["boot"] && o["online"] == true && o["trial"] == false && o["release_id"] == p["release_id"] && o["archive"] == p["archive"] && o["hdmi"] == "enabled")
 		if action == 4 {
 			result := operatorRPC(socket, "worker.release.finish", obj{"worker_id": worker, "membership_id": member, "claim": claim, "boot": o["boot"]})

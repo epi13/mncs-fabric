@@ -506,3 +506,9 @@ Check user service persistence across logout on the controller host.
 Only one instance should manage a given enrollment. Keep the controller
 and follower updated together. A controller without claim support will
 refuse admission.
+
+Measured Pi builds include both source_digest and reconnect_digest in
+the signed offer and the last two lines of the signed promotion intent.
+The Linux worker reports the packaged source identity and hashes the
+installed recovery executable. Check both on the trial and normal boot.
+Older offers without either field retain the original behavior.

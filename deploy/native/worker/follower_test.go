@@ -146,3 +146,31 @@ func TestSignedPublication(t *testing.T) {
 	must(os.WriteFile(filepath.Join(dest, "offer.json"), append(encode(p), 10), 0600))
 	reject(t, func() { offer(dest, trust, "guest", "test", src) })
 }
+
+func TestMeasuredBuild(t *testing.T) {
+	s, h := id([]byte("source")), id([]byte("helper"))
+	p := obj{"release_id": s, "source_digest": s, "reconnect_digest": h}
+	o := obj{"release_id": s, "source_digest": s, "reconnect_digest": h, "online": true}
+	if !connectedGeneration(o, p, false) {
+		t.Fatal("matching build rejected")
+	}
+	for _, k := range []string{"source_digest", "reconnect_digest"} {
+		old := o[k]
+		delete(o, k)
+		if connectedGeneration(o, p, false) {
+			t.Fatal("missing", k)
+		}
+		o[k] = id([]byte("wrong"))
+		if connectedGeneration(o, p, false) {
+			t.Fatal("mismatch", k)
+		}
+		o[k] = old
+	}
+	delete(p, "source_digest")
+	if measuredBuild(o, p) {
+		t.Fatal("partial binding")
+	}
+	if !measuredBuild(o, obj{}) {
+		t.Fatal("legacy")
+	}
+}

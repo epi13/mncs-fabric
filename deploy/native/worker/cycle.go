@@ -24,6 +24,14 @@ func reportCycle(o obj) {
 		return
 	}
 	o["release_id"] = id(intent)
+	// These files belong to the immutable Linux root. Report separately
+	// from the signed intent so the follower can compare both observations.
+	if src := observationText("/etc/mncs-source.sha256"); validID(src) {
+		if helper, err := os.ReadFile("/opt/g/reconnect"); err == nil && len(helper) == 2048 {
+			o["source_digest"] = src
+			o["reconnect_digest"] = id(helper)
+		}
+	}
 	o["fallback"] = observationText("/etc/mncs-fallback")
 	o["repair_boot"] = observationText("/run/mncs-repair")
 	o["reboot_from"] = observationText("/var/lib/mncs-reboot-from")
@@ -61,5 +69,5 @@ func connectedGeneration(o obj, step obj, source bool) bool {
 	if source {
 		return o["release_id"] == step["source_id"] && o["fallback"] != step["target"]
 	}
-	return o["release_id"] == step["release_id"]
+	return o["release_id"] == step["release_id"] && measuredBuild(o, step)
 }
