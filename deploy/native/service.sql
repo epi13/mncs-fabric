@@ -320,7 +320,7 @@ CREATE TEMP VIEW release_delivery AS SELECT worker,json_object(
  'schema_version','mncs-fabric.release.v1','membership_id',member,'boot',boot,'target',target,
  'archive',archive,'signature',signature,'total',total,'seq',start,
  'data',(SELECT group_concat(data,'' ORDER BY seq) FROM release_data d
- WHERE d.worker=w.worker AND seq>=w.start AND seq<w.start+8)) offer
+ WHERE d.worker=w.worker AND seq>=w.start AND seq<w.start+8 AND seq<w.pos)) offer
  FROM release_window w WHERE start>=0 AND start<pos AND start%8=0;
 CREATE TABLE IF NOT EXISTS promotion_offers(
  worker TEXT PRIMARY KEY REFERENCES nodes(id), member TEXT NOT NULL, boot TEXT NOT NULL,
@@ -403,12 +403,12 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  ON CONFLICT(worker) DO UPDATE SET member=excluded.member,boot=excluded.boot,target=excluded.target,
  archive=excluded.archive,total=excluded.total,signature=excluded.signature,pos=0,issued=excluded.issued
  WHERE release_stream.boot<>excluded.boot OR release_stream.member<>excluded.member;
- DELETE FROM release_data WHERE worker=(SELECT a->>'worker_id' FROM local WHERE route=38) AND changes()=1;
+ -- Reuse record storage progressively. A reset cursor exposes no old data.
  INSERT INTO answer SELECT json_object('next_sequence',s.pos),NULL FROM local JOIN release_stream s ON worker=a->>'worker_id'
  WHERE route=38 AND s.member=a->>'membership_id' AND s.boot=a->>'boot' AND s.target=a->>'target'
  AND s.archive=a->>'archive' AND s.signature=a->>'signature' AND s.total=a->>'total'
  AND unixepoch()-s.issued BETWEEN 0 AND 3600;
- INSERT INTO release_data SELECT s.worker,s.pos,a->>'data' FROM local JOIN release_stream s ON s.worker=a->>'worker_id'
+ INSERT OR REPLACE INTO release_data SELECT s.worker,s.pos,a->>'data' FROM local JOIN release_stream s ON s.worker=a->>'worker_id'
  WHERE route=39 AND s.archive=a->>'archive' AND s.boot=a->>'boot' AND s.pos=a->>'seq'
  AND unixepoch()-s.issued BETWEEN 0 AND 3600
  AND step6(16,s.pos,a->>'seq',1,length(debase(a->>'data')),s.total)=1;
