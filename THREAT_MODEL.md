@@ -635,3 +635,10 @@ boot-relative first presentation time, input timing and a successful
 isolated navigation check. The public /run/mncs-fabric-live marker is
 provisioned separately from the private mailbox. Its timestamp indicates
 a recent authenticated acknowledgement only. It confers no authority.
+
+For display-bound offers, normal boot observation restarts on a stale
+report, disconnect, failed health, changed boot, renderer, session or
+regressing sequence. Require at least 25 seconds of fresh observations
+and two further progress steps before releasing the claim. The local
+busy marker reports a validated command in progress. It never satisfies
+controller freshness or promotion and cannot confer a grant.

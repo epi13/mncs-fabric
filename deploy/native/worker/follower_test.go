@@ -191,3 +191,24 @@ func TestDisplayContinuity(t *testing.T) {
 		t.Fatal("unhealthy")
 	}
 }
+
+func TestIndependentNormalWindow(t *testing.T) {
+	var n normalWindow
+	now := time.Now()
+	checkAt := func(tick int, boot string, gen, pid, seq uint64, want bool) {
+		t.Helper()
+		if n.observe(boot, gen, pid, seq, now.Add(time.Duration(tick)*time.Second)) != want {
+			t.Fatalf("window at %d", tick)
+		}
+	}
+	checkAt(0, "b", 7, 20, 3, false)
+	checkAt(25, "b", 7, 20, 3, false)
+	checkAt(26, "b", 7, 20, 4, false)
+	checkAt(27, "b", 7, 20, 5, true)
+	checkAt(28, "b", 8, 20, 6, false)
+	checkAt(53, "b", 8, 21, 8, false)
+	checkAt(78, "b", 8, 21, 1, false)
+	checkAt(102, "b", 8, 21, 4, false)
+	checkAt(103, "b", 8, 21, 5, true)
+	checkAt(104, "c", 9, 21, 6, false)
+}
