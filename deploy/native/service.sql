@@ -141,6 +141,7 @@ CREATE TEMP VIEW routing AS SELECT *,step6(1,kind,CASE op
  WHEN 'enrollment.deny' THEN 31
  WHEN 'enrollment.expire' THEN 32
  WHEN 'fleet.rollout' THEN 33
+ WHEN 'worker.leaf.publish' THEN 34 WHEN 'worker.leaf.status' THEN 35
  ELSE 0 END,
  b->>'schema_version'='mncs-fabric.service-request.v0.1' AND json_type(b,'$.arguments')='object'
  AND length(CAST(a AS BLOB))<=65536 AND (SELECT count(*) FROM json_each(a))<=32
@@ -271,6 +272,21 @@ CREATE TEMP VIEW optional_ollama AS
     sum(name IN ('connectivity','execution') AND status='PASS')=2 AND
     sum(name IN ('repository_access','github','forge','inference','harness'))=5 FROM layers),
    (SELECT count(*) FROM layers WHERE name IN ('ollama','model_discovery') AND status='FAIL' AND applicable=1),0)=1;
+CREATE TABLE IF NOT EXISTS leaf_offers(
+ worker TEXT PRIMARY KEY REFERENCES nodes(id), member TEXT NOT NULL,
+ leaf TEXT NOT NULL, fingerprint TEXT NOT NULL, issued INTEGER NOT NULL
+);
+-- Negotiated only by workers with a local membership pin. Report the
+-- fingerprint of the credential selected for the current TLS handshake.
+CREATE TEMP VIEW idle_leaf AS SELECT n.id, json_object(
+ 'schema_version','mncs-fabric.leaf.v1','membership_id',n.member,'certificate',o.leaf) offer
+ FROM nodes n JOIN leaf_offers o ON o.worker=n.id AND o.member=n.member
+ WHERE n.enabled AND NOT n.revoked AND n.mode='ACTIVE' AND n.link>0
+ AND n.description->>'$.leaf.membership_id'=n.member
+ AND n.description->>'$.leaf.schema_version'='mncs-fabric.leaf.v1'
+ AND step6(14,EXISTS(SELECT 1 FROM jobs WHERE worker=n.id AND phase<=5),
+ n.description->>'$.leaf.fingerprint'<>o.fingerprint, n.probing IS NULL,
+ length(CAST(o.leaf AS BLOB)),NOT EXISTS(SELECT 1 FROM head WHERE worker=n.id))=1;
 CREATE TEMP TABLE ack AS SELECT run,pos,phase,config,command FROM stages LIMIT 0;
 
 CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) BEGIN
@@ -283,6 +299,28 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  reason=CASE WHEN phase=5 THEN 'UNKNOWN: execution deadline elapsed' ELSE 'expired in queue' END
  WHERE phase<=5 AND expires<unixepoch();
  DELETE FROM issue;
+ -- Admin may queue only a public certificate for an active online
+ -- enrollment. No key, CSR, callback, host path or command is accepted.
+ INSERT INTO leaf_offers
+ SELECT n.id,n.member,a->>'certificate',digest(a->>'certificate'),unixepoch()
+ FROM local JOIN nodes n ON n.id=a->>'worker_id'
+ JOIN joins j ON j.worker=n.id AND j.decision->>'decision'='APPROVED'
+ WHERE route=34 AND n.enabled AND NOT n.revoked AND n.mode='ACTIVE'
+ AND a->>'schema_version'='mncs-fabric.leaf.v1' AND a->>'membership_id'=n.member
+ AND (SELECT count(*) FROM json_each(a))=4 AND json_type(a,'$.certificate')='text'
+ AND length(CAST(a->>'certificate' AS BLOB)) BETWEEN 64 AND 8192
+ AND substr(a->>'certificate',1,28)='-----BEGIN CERTIFICATE-----'||char(10)
+ AND substr(a->>'certificate',-26)='-----END CERTIFICATE-----'||char(10)
+ AND substr(a->>'certificate',29,length(a->>'certificate')-54) NOT GLOB '*[^a-zA-Z0-9+/='||char(10)||']*'
+ ON CONFLICT(worker) DO UPDATE SET member=excluded.member,leaf=excluded.leaf,
+ fingerprint=excluded.fingerprint,issued=excluded.issued;
+ INSERT INTO answer SELECT json_object('worker_id',n.id,'membership_id',n.member,
+ 'session_generation',n.generation,'session_id',n.sid,'observed_at',n.seen,
+ 'credential',json(n.description->'leaf'),'queued',o.fingerprint,'published_at',o.issued,
+ 'job_phase',(SELECT phase FROM jobs WHERE worker=n.id AND phase<=5)),NULL
+ FROM local JOIN nodes n ON n.id=a->>'worker_id' LEFT JOIN leaf_offers o ON o.worker=n.id AND o.member=n.member
+ WHERE ((route=34 AND changes()=1) OR (route=35 AND (SELECT count(*) FROM json_each(a))=1))
+ AND n.enabled AND NOT n.revoked;
  INSERT INTO issue(secret) SELECT random_token() FROM local WHERE route=25 AND (a->>'expected_worker_identity' IS NULL OR (length(a->>'expected_worker_identity') BETWEEN 1 AND 128 AND a->>'expected_worker_identity' NOT GLOB '*[^A-Za-z0-9._:-]*')) AND coalesce(a->>'ttl_seconds',600) BETWEEN 1 AND 604800
  AND coalesce(json_type(a,'$.metadata'),'object') IN ('null','object')
  AND NOT EXISTS(SELECT 1 FROM json_each(a,'$.metadata') WHERE type<>'text' OR lower(key) GLOB '*secret*' OR lower(key) GLOB '*token*' OR lower(key) GLOB '*password*' OR lower(key) GLOB '*private*' OR lower(key) GLOB '*credential*');
@@ -643,7 +681,11 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  INSERT INTO output SELECT '{}',0 WHERE NEW.kind=7;
  DELETE FROM send;
  INSERT INTO send SELECT 'worker.heartbeat.ack','ack-'||sid,'worker-session',
- json_object('session_id',sid,'generation',generation,'command',json((SELECT body FROM msg)))
+ CASE WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
+ AND EXISTS(SELECT 1 FROM idle_leaf WHERE id=NEW.peer)
+ THEN json_object('session_id',sid,'generation',generation,'command',NULL,
+ 'leaf',json((SELECT offer FROM idle_leaf WHERE id=NEW.peer)))
+ ELSE json_object('session_id',sid,'generation',generation,'command',json((SELECT body FROM msg))) END
  FROM nodes WHERE NEW.kind=4 AND id=NEW.peer AND link=NEW.link;
  INSERT INTO output SELECT body,0 FROM signed WHERE NEW.kind=4;
 END;

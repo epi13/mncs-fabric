@@ -370,3 +370,20 @@ Across a cohort, `FAIL` dominates `UNKNOWN`, and `UNKNOWN` dominates `PASS`.
 - production multi-host commissioning and reboot/reconnect evidence across supported OSes;
 - online certificate provisioning, mDNS/DNS-SD discovery, and non-Fedora installer packaging; and
 - arbitrary remote shell, ambient SSH/WinRM, or consumer-owned controller state.
+
+## In-band client leaf renewal
+
+For approved online enrollments, a local operator can publish one public
+PEM leaf via worker.leaf.publish on the admin socket. The durable offer
+is scoped to the member and worker. worker.leaf.status returns the queued
+PEM digest, current job phase and authenticated worker observation.
+The existing issuer remains a separate local authority. No signing keys,
+CSRs or issuer endpoints travel over the worker connection.
+
+A Linux rendezvous worker opts in with RenewalMember set to its approval
+identity. It reports an additive mncs-fabric.leaf.v1 description. Only an
+idle heartbeat with no other command can receive the matching leaf.
+Worker TLS verification precedes the agent reducer's activation decision.
+A synced same-volume replacement and normal reconnect reload the key pair
+in the same process. An execution response alone never triggers rotation.
+Old descriptions and direct workers do not negotiate this extension.

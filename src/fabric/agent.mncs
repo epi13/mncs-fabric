@@ -67,6 +67,13 @@ fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) 
         if phase == 3 && kind == 3 { return 2; }
         return 0;
     }
+    // Client identity renewal. Host reports the idle protocol phase,
+    // exclusive client profile, CA and same-key verification, then UTC
+    // expiration seconds for the old and candidate leaf respectively.
+    if event == 11 {
+        if phase != 2 || kind != 1 || amount == 0 || limit <= amount { return 0; }
+        return 1;
+    }
     // Exit status is distinct from transport completion.
     if event == 10 {
         if phase != 0 || amount > limit { return 3; }

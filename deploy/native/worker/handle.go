@@ -71,7 +71,11 @@ func describe() obj {
 	if n := memory(); n > 0 {
 		snap["host_memory_available_bytes"] = n
 	}
-	return signed(obj{"worker_identity": cfg.Worker, "worker_service_version": version, "node": node, "resource_snapshot": signed(snap, "resource_snapshot_identity")}, "description_identity")
+	desc := obj{"worker_identity": cfg.Worker, "worker_service_version": version, "node": node, "resource_snapshot": signed(snap, "resource_snapshot_identity")}
+	if credential != nil {
+		desc["leaf"] = credential
+	}
+	return signed(desc, "description_identity")
 }
 
 var commands = map[string]uint64{"worker.describe.request": 1, "bundle.offer": 2, "bundle.chunk": 3, "bundle.commit": 4, "dispatch.request": 5, "worker.certify.request": 6, "worker.management.request": 7}

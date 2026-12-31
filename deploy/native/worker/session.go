@@ -23,6 +23,7 @@ import (
 type obj = map[string]any
 type config struct {
 	Worker, Controller, Address, CA, Cert, Key, Pin, State, Python, Containment string
+	RenewalMember                                                               string
 	Direct                                                                      bool
 }
 
@@ -153,7 +154,7 @@ func trust() *tls.Config {
 	}
 	return t
 }
-func session(c *tls.Conn) {
+func session(c *tls.Conn, t *tls.Config) {
 	defer c.Close()
 	defer func() {
 		if r := recover(); r != nil {
@@ -181,6 +182,9 @@ func session(c *tls.Conn) {
 		a := ack["payload"].(obj)
 		check(ack["message_type"] == "worker.heartbeat.ack" && a["session_id"] == sid && num(a["generation"]) == gen)
 		if a["command"] == nil {
+			if replaceLeaf(a["leaf"], phase, t) {
+				return
+			}
 			phase = mncsStep(9, phase, 3, 1, 0, 0)
 			time.Sleep(2 * time.Second)
 			continue
@@ -197,6 +201,10 @@ func session(c *tls.Conn) {
 	}
 }
 func main() {
+	if len(os.Args) > 2 {
+		leafRPC(os.Args[1:])
+		return
+	}
 	if len(os.Args) != 2 {
 		panic("expected private configuration path")
 	}
@@ -223,13 +231,17 @@ func main() {
 		for {
 			c, e := l.Accept()
 			must(e)
-			session(tls.Server(c, t))
+			session(tls.Server(c, t), t)
 		}
 	}
 	for {
 		c, e := net.DialTimeout("tcp", cfg.Address, 8*time.Second)
 		if e == nil {
-			session(tls.Client(c, t))
+			leafObservation(t)
+			session(tls.Client(c, t), t)
+			if cfg.RenewalMember != "" {
+				t = trust()
+			}
 		}
 		time.Sleep(3 * time.Second)
 	}
