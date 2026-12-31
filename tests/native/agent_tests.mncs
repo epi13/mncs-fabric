@@ -103,3 +103,13 @@ test generation_gate() -> (result: TestResult) {
         && agent.step(12,2,1,1,100,1)==0;
     return from_assertion(equals_bool(true,ok,80200));
 }
+test release_window() -> (result: TestResult) {
+    let ok: bool = agent.step(13,2,245761,1,245760,245761)==1
+        && agent.step(13,2,1,1,1,245761)==1
+        && agent.step(13,3,1,1,1,245761)==0
+        && agent.step(13,2,40,1,1,40)==0
+        && agent.step(13,2,1,1,2,245761)==0
+        && agent.step(13,2,1,1,1,268435457)==0
+        && agent.step(13,2,1,0,1,1)==0;
+    return from_assertion(equals_bool(true,ok,80300));
+}

@@ -76,3 +76,13 @@ test generation_gate() -> (result: TestResult) {
         && svc.transition(15,0,1,1,100,0)==0;
     return from_assertion(equals_bool(true,ok,80201));
 }
+test release_window() -> (result: TestResult) {
+    let ok: bool = svc.transition(16,0,0,1,30720,30721)==1
+        && svc.transition(16,1,1,1,1,30721)==1
+        && svc.transition(16,0,1,1,30720,30721)==0
+        && svc.transition(16,0,0,1,40,30721)==0
+        && svc.transition(16,1,1,1,2,30721)==0
+        && svc.transition(16,0,0,1,30720,268435457)==0
+        && svc.transition(16,0,0,0,1,1)==0;
+    return from_assertion(equals_bool(true,ok,80301));
+}

@@ -72,6 +72,15 @@ fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) 
     // expiration seconds for the old and candidate leaf respectively.
     // Stage only an idle, locally opted-in, boot-bound authorization.
     // The independent installer verifies the producer signature.
+    // A release window contains eight records at most. Accept the
+    // exact next window only while idle on the bound normal boot.
+    if event == 13 {
+        if phase != 2 || limit == 0 || limit > 268435456 || kind == 0 || kind > limit { return 0; }
+        if amount == 0 || amount > 245760 { return 0; }
+        if amount == 245760 && kind >= amount { return 1; }
+        if kind == amount { return 1; }
+        return 0;
+    }
     if event == 12 {
         if phase == 2 && kind == 1 && amount > 0 && amount <= 1024 && limit == 0 { return 1; }
         return 0;

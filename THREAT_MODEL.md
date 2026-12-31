@@ -541,3 +541,16 @@ and actual staged bytes against a fixed local target before arming tryboot.
 Boot and membership scope govern delivery. The offline signature itself
 authorizes a release pair and must be treated as reusable for that pair.
 Never place the producer key on a worker or in a controller message.
+
+### Release transport
+
+Authenticated delivery and a digest detect routing and transfer errors.
+A malicious worker can falsify progress, replace its own download, delay a
+trial or refuse service. The OS must use a fixed local release pair, bounded
+no-follow copy, independent producer trust and private staging. A signature
+authorizes that pair, not a shell, caller-selected filename or generic
+archive service. The controller retains a copy of the release in its local
+database until superseded. Never upload machine secrets. A new boot,
+different member, stale link, undrained scheduler or live job stops delivery.
+Test out-of-order, short, corrupted, resumed and wrong-member windows.
+Boot observations alone do not constitute independent hardware attestation.

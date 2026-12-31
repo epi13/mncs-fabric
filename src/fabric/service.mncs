@@ -13,7 +13,7 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
         if phase != 1 && phase != 2 { return 0; }
         if detail >= 1 && detail <= 12 { return detail; }
         if detail >= 19 && detail <= 24 { return detail; }
-        if ((detail >= 14 && detail <= 18) || (detail >= 25 && detail <= 37)) && phase == 2 { return detail; }
+        if ((detail >= 14 && detail <= 18) || (detail >= 25 && detail <= 39)) && phase == 2 { return detail; }
         return 0;
     }
     // Session opening requires an unoccupied slot and an active grant.
@@ -62,6 +62,13 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
     // probe or rollout always wins. A matching leaf needs no new session.
     // An installation is never an execution command. Require drain,
     // no occupied slot, normal boot, bounded input and no rollout.
+    // Sequential 30 KiB records. Only the last may be short.
+    if event == 16 {
+        if phase != detail || bound > 268435456 || phase >= 8739 { return 0; }
+        let offset:u64=phase*30720;
+        if offset >= bound || age == 0 || age > 30720 { return 0; }
+        return select(age == select(bound-offset < 30720,bound-offset,30720),1,0);
+    }
     if event == 15 {
         return select(phase == 0 && detail == 1 && age > 0 && age <= 1024 && bound == 1,1,0);
     }

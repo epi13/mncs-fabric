@@ -14,6 +14,10 @@ import (
 )
 
 func leafRPC(args []string) {
+	if args[0] == "worker.release.upload" {
+		uploadRelease(args)
+		return
+	}
 	check(len(args) == 3 || len(args) == 4 || len(args) == 6)
 	op, socket, worker := args[0], args[1], args[2]
 	a := obj{"worker_id": worker}
@@ -48,6 +52,9 @@ func leafRPC(args []string) {
 	default:
 		panic("unknown operation")
 	}
+	fmt.Println(string(encode(operatorRPC(socket, op, a))))
+}
+func operatorRPC(socket, op string, a obj) obj {
 	now := time.Now()
 	req := signed(obj{"schema_version": "mncs-fabric.service-request.v0.1", "client_identity": "fabric-leaf", "operation": op, "arguments": a, "created_at": stamp(now), "expires_at": stamp(now.Add(30 * time.Second))}, "request_id")
 	c, e := net.DialTimeout("unix", socket, 5*time.Second)
@@ -64,5 +71,5 @@ func leafRPC(args []string) {
 	res := parse(data)
 	check(res["schema_version"] == "mncs-fabric.service-response.v0.1" && res["request_id"] == req["request_id"] && verified(res, "response_id"))
 	check(res["disposition"] == "PASS")
-	fmt.Println(string(encode(res["payload"])))
+	return res["payload"].(obj)
 }

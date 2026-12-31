@@ -42,9 +42,14 @@ func generationObservation() obj {
 	if json.Unmarshal([]byte(observationText("/run/mncs-init.json")), &init) != nil || init.Boot != boot || len(boot) != 36 || slot == "" || !selected || backing != "/var/lib/mncs-alpine/"+slot+"/root.img" {
 		return nil
 	}
-	return obj{"schema_version": generationSchema, "membership_id": cfg.RenewalMember,
+	ob := obj{"schema_version": generationSchema, "membership_id": cfg.RenewalMember,
 		"boot": boot, "slot": slot, "backing": backing, "trial": trial, "stage": init.Stage,
 		"target": cfg.InstallTarget, "handoff": handed, "hdmi": observationText("/sys/class/drm/card0-HDMI-A-1/enabled")}
+	if cfg.ReceiveRelease {
+		ob["receiver"] = releaseSchema
+		ob["archive"], ob["next"] = streamProgress(releaseDir)
+	}
+	return ob
 }
 func stageAuthorization(raw any, phase uint64) {
 	if raw == nil || handed != "" {

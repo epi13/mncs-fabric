@@ -143,6 +143,7 @@ CREATE TEMP VIEW routing AS SELECT *,step6(1,kind,CASE op
  WHEN 'fleet.rollout' THEN 33
  WHEN 'worker.leaf.publish' THEN 34 WHEN 'worker.leaf.status' THEN 35
  WHEN 'worker.generation.authorize' THEN 36 WHEN 'worker.generation.status' THEN 37
+ WHEN 'worker.release.begin' THEN 38 WHEN 'worker.release.chunk' THEN 39
  ELSE 0 END,
  b->>'schema_version'='mncs-fabric.service-request.v0.1' AND json_type(b,'$.arguments')='object'
  AND length(CAST(a AS BLOB))<=65536 AND (SELECT count(*) FROM json_each(a))<=32
@@ -295,6 +296,31 @@ CREATE TEMP VIEW idle_generation AS SELECT r.id,json_object(
  FROM generation_ready r JOIN generation_offers o
  ON o.worker=r.id AND o.member=r.member AND o.boot=r.boot AND o.target=r.target
  WHERE unixepoch()-o.issued BETWEEN 0 AND 300;
+-- One content-addressed release in flight per enrolled machine.
+CREATE TABLE IF NOT EXISTS release_stream(
+ worker TEXT PRIMARY KEY REFERENCES nodes(id),member TEXT,boot TEXT,target TEXT,
+ archive TEXT,total INTEGER,signature TEXT,pos INTEGER,issued INTEGER
+);
+CREATE TABLE IF NOT EXISTS release_data(
+ worker TEXT,seq INTEGER,data TEXT,PRIMARY KEY(worker,seq)
+) WITHOUT ROWID;
+CREATE TEMP VIEW release_ready AS SELECT r.*,n.description->>'$.os_generation.next' cursor,
+ n.description->>'$.os_generation.archive' current_archive
+ FROM generation_ready r JOIN nodes n ON n.id=r.id
+ WHERE n.description->>'$.os_generation.receiver'='mncs-fabric.release.v1'
+ AND n.description->>'$.os_generation.stage'=40
+ AND n.description->>'$.os_generation.handoff'=''
+ AND length(r.target) BETWEEN 1 AND 64 AND length(r.boot)=36;
+CREATE TEMP VIEW release_window AS SELECT s.*,CASE WHEN r.current_archive=s.archive THEN r.cursor ELSE 0 END start
+ FROM release_stream s JOIN release_ready r ON s.worker=r.id AND s.member=r.member
+ AND s.boot=r.boot AND s.target=r.target
+ WHERE s.pos=(s.total+30719)/30720 AND unixepoch()-s.issued BETWEEN 0 AND 3600;
+CREATE TEMP VIEW release_delivery AS SELECT worker,json_object(
+ 'schema_version','mncs-fabric.release.v1','membership_id',member,'boot',boot,'target',target,
+ 'archive',archive,'signature',signature,'total',total,'seq',start,
+ 'data',(SELECT group_concat(data,'' ORDER BY seq) FROM release_data d
+ WHERE d.worker=w.worker AND seq>=w.start AND seq<w.start+8)) offer
+ FROM release_window w WHERE start>=0 AND start<pos AND start%8=0;
 CREATE TABLE IF NOT EXISTS leaf_offers(
  worker TEXT PRIMARY KEY REFERENCES nodes(id), member TEXT NOT NULL,
  leaf TEXT NOT NULL, fingerprint TEXT NOT NULL, issued INTEGER NOT NULL
@@ -322,6 +348,30 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  reason=CASE WHEN phase=5 THEN 'UNKNOWN: execution deadline elapsed' ELSE 'expired in queue' END
  WHERE phase<=5 AND expires<unixepoch();
  DELETE FROM issue;
+ INSERT INTO release_stream
+ SELECT r.id,r.member,r.boot,r.target,a->>'archive',a->>'total',a->>'signature',0,unixepoch()
+ FROM local JOIN release_ready r ON r.id=a->>'worker_id'
+ WHERE route=38 AND a->>'schema_version'='mncs-fabric.release.v1'
+ AND r.member=a->>'membership_id' AND r.boot=a->>'boot' AND r.target=a->>'target'
+ AND json_type(a,'$.total')='integer' AND a->>'total' BETWEEN 1 AND 268435456
+ AND json_type(a,'$.signature')='text' AND length(CAST(a->>'signature' AS BLOB)) BETWEEN 1 AND 1024
+ AND length(a->>'archive')=71 AND substr(a->>'archive',1,7)='sha256:'
+ AND substr(a->>'archive',8) NOT GLOB '*[^a-f0-9]*'
+ ON CONFLICT(worker) DO UPDATE SET member=excluded.member,boot=excluded.boot,target=excluded.target,
+ archive=excluded.archive,total=excluded.total,signature=excluded.signature,pos=0,issued=excluded.issued
+ WHERE release_stream.boot<>excluded.boot OR release_stream.member<>excluded.member;
+ DELETE FROM release_data WHERE worker=(SELECT a->>'worker_id' FROM local WHERE route=38) AND changes()=1;
+ INSERT INTO answer SELECT json_object('next_sequence',s.pos),NULL FROM local JOIN release_stream s ON worker=a->>'worker_id'
+ WHERE route=38 AND s.member=a->>'membership_id' AND s.boot=a->>'boot' AND s.target=a->>'target'
+ AND s.archive=a->>'archive' AND s.signature=a->>'signature' AND s.total=a->>'total'
+ AND unixepoch()-s.issued BETWEEN 0 AND 3600;
+ INSERT INTO release_data SELECT s.worker,s.pos,a->>'data' FROM local JOIN release_stream s ON s.worker=a->>'worker_id'
+ WHERE route=39 AND s.archive=a->>'archive' AND s.boot=a->>'boot' AND s.pos=a->>'seq'
+ AND unixepoch()-s.issued BETWEEN 0 AND 3600
+ AND step6(16,s.pos,a->>'seq',1,length(debase(a->>'data')),s.total)=1;
+ UPDATE release_stream SET pos=pos+1 WHERE worker=(SELECT a->>'worker_id' FROM local WHERE route=39) AND changes()=1;
+ INSERT INTO answer SELECT json_object('next_sequence',s.pos),NULL FROM local JOIN release_stream s ON s.worker=a->>'worker_id'
+ WHERE route=39 AND changes()=1;
  INSERT INTO generation_offers
  SELECT r.id,r.member,r.boot,r.target,a->>'signature',unixepoch()
  FROM local JOIN generation_ready r ON r.id=a->>'worker_id'
@@ -722,6 +772,10 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  DELETE FROM send;
  INSERT INTO send SELECT 'worker.heartbeat.ack','ack-'||sid,'worker-session',
  CASE WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
+ AND EXISTS(SELECT 1 FROM release_delivery WHERE worker=NEW.peer)
+ THEN json_object('session_id',sid,'generation',generation,'command',NULL,
+ 'release',json((SELECT offer FROM release_delivery WHERE worker=NEW.peer)))
+ WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
  AND EXISTS(SELECT 1 FROM idle_generation WHERE id=NEW.peer)
  THEN json_object('session_id',sid,'generation',generation,'command',NULL,
  'installation',json((SELECT offer FROM idle_generation WHERE id=NEW.peer)))

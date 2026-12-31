@@ -398,3 +398,21 @@ without an execution command can deliver it to the fixed volatile mailbox.
 The OS owns installation and rollback. Confirm the trial and return boots
 with fresh observations before resuming scheduling. A handoff alone proves
 neither a successful installation nor a successful boot.
+
+### Complete release stream
+
+worker.release.upload SOCKET WORKER MEMBER BOOT TARGET FILE takes the
+detached signature on stdin. The operator socket persists sequential 30 KiB
+records for one boot-bound archive per worker, capped at 256 MiB. Repeating
+the same upload resumes at the next committed record. After the final
+record, a drained receiver requests up to eight records per authenticated
+heartbeat. Each partial file resumes at the preceding complete window.
+The worker verifies the whole archive digest and publishes the signature
+to its volatile mailbox. It never extracts an archive. The OS must verify
+the producer signature on a private copy before decompression.
+
+Only normal Linux session boots explicitly configured with ReceiveRelease,
+ObserveGeneration, a pinned membership and a fixed InstallTarget can opt in.
+The window expires one hour after begin. A replacement boot requires a
+fresh administrative decision. The receiver needs space for a full archive
+plus independent installer staging. Keep device credentials outside images.
