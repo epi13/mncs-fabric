@@ -570,3 +570,10 @@ It is reusable on the same image if copied. The controller scopes transport
 to a boot. Local health gates and guarded recovery must work even when the
 operator stops or a receiver misreports progress. Do not infer attestation
 from a report or use a stale trial as a successful normal boot.
+
+An unapproved trial that falls back before a promotion decision can be
+retried twice by the running plan. Bind it to the same fallback, membership,
+target and archive with a fresh boot scope. The operator must stop on
+post-authorization rejection. The receiver must preserve an existing root
+and verify its final digest before trying it again. Reuse staged records
+only for the same member, target, byte count, digest and signature.

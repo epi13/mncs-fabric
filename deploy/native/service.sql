@@ -401,7 +401,11 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  AND length(a->>'archive')=71 AND substr(a->>'archive',1,7)='sha256:'
  AND substr(a->>'archive',8) NOT GLOB '*[^a-f0-9]*'
  ON CONFLICT(worker) DO UPDATE SET member=excluded.member,boot=excluded.boot,target=excluded.target,
- archive=excluded.archive,total=excluded.total,signature=excluded.signature,pos=0,issued=excluded.issued
+ archive=excluded.archive,total=excluded.total,signature=excluded.signature,pos=CASE
+ WHEN release_stream.member=excluded.member AND release_stream.target=excluded.target
+ AND release_stream.archive=excluded.archive AND release_stream.total=excluded.total
+ AND release_stream.signature=excluded.signature AND release_stream.pos=(excluded.total+30719)/30720
+ THEN release_stream.pos ELSE 0 END,issued=excluded.issued
  WHERE release_stream.boot<>excluded.boot OR release_stream.member<>excluded.member;
  -- Reuse record storage progressively. A reset cursor exposes no old data.
  INSERT INTO answer SELECT json_object('next_sequence',s.pos),NULL FROM local JOIN release_stream s ON worker=a->>'worker_id'

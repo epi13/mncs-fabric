@@ -79,18 +79,22 @@ func runRollout(args []string) {
 	}
 	for _, v := range steps {
 		step := v.(obj)
-		source, o := observed(socket, worker, member)
-		check(o != nil && o["slot"] == slot && o["trial"] == false && o["target"] == step["target"] && o["hdmi"] == "enabled" && o["handoff"] == "")
-		recordBoot("source", source)
-		sig := read(str(step["signature"]))
-		check(id(sig) == step["signature_digest"])
-		uploadFile(socket, worker, member, str(o["boot"]), str(step["target"]), str(step["file"]), sig, str(step["archive"]))
-		followRelease(socket, worker, member, step, source)
+		for attempt := uint64(0); ; attempt++ {
+			source, o := observed(socket, worker, member)
+			check(o != nil && o["slot"] == slot && o["trial"] == false && o["target"] == step["target"] && o["hdmi"] == "enabled" && o["handoff"] == "")
+			recordBoot("source", source)
+			sig := read(str(step["signature"]))
+			check(id(sig) == step["signature_digest"])
+			uploadFile(socket, worker, member, str(o["boot"]), str(step["target"]), str(step["file"]), sig, str(step["archive"]))
+			if !followRelease(socket, worker, member, step, source, attempt) {
+				break
+			}
+		}
 		slot = str(step["target"])
 	}
 }
 
-func followRelease(socket, worker, member string, s, source obj) {
+func followRelease(socket, worker, member string, s, source obj, attempt uint64) bool {
 	start := source["observation"].(obj)
 	phase := uint64(1)
 	deadline := time.Now().Add(35 * time.Minute)
@@ -155,6 +159,13 @@ func followRelease(socket, worker, member string, s, source obj) {
 			}
 			continue
 		}
+		if o["trial"] == false && o["slot"] == start["slot"] && o["archive"] == s["archive"] && o["handoff"] == "" && gen > num(source["session_generation"]) && mncsStep(16, phase, 4, bit(o["target"] == s["target"]), attempt, bit(passed)) == 1 {
+			if o["hdmi"] != "enabled" {
+				continue
+			}
+			recordBoot("retry", r)
+			return true
+		}
 		check(phase == 5 && boot != trial && gen > trialSession && o["trial"] == false && o["handoff"] == "")
 		if o["hdmi"] != "enabled" {
 			continue
@@ -163,12 +174,12 @@ func followRelease(socket, worker, member string, s, source obj) {
 			check(mncsStep(15, phase, 4, bit(!passed), 0, 0) == 7)
 			recordBoot("rollback", r)
 			check(s["expect"] == "rollback")
-			return
+			return false
 		}
 		check(mncsStep(15, phase, 3, bit(o["slot"] == s["target"] && o["archive"] == s["archive"]), 0, bit(passed)) == 6)
 		recordBoot("promoted", r)
 		check(s["expect"] == "promote")
-		return
+		return false
 	}
 	panic("rollout observation deadline")
 }
