@@ -629,3 +629,9 @@ boundary. No screen contents, user input, new commands or listeners
 are involved. The display user cannot write the trusted expectation.
 The follower checks the signed image requirement before approval and
 again on a separate normal boot. Older releases omit that requirement.
+
+The optional root-display profile adds a numeric presentation count,
+boot-relative first presentation time, input timing and a successful
+isolated navigation check. The public /run/mncs-fabric-live marker is
+provisioned separately from the private mailbox. Its timestamp indicates
+a recent authenticated acknowledgement only. It confers no authority.

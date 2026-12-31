@@ -152,8 +152,22 @@ func displayObservation(boot string) obj {
 	m["pid"] = r.Pid
 	m["screen"] = pid
 	live := procUI(m, r.Pid, pid)
-	if n, _ := fmt.Sscan(observationText("/run/mncs-ui"), &seq, &observed, &stamp); n != 3 || observed != pid || seq < frames {
+	pulse := observationText("/run/mncs-ui")
+	if n, _ := fmt.Sscan(pulse, &seq, &observed, &stamp); n != 3 || observed != pid || seq < frames {
 		return m
+	}
+	if _, err := os.Stat("/etc/mncs-display.json"); err == nil {
+		var draws, first, inputs, last, worst, probe uint64
+		n, e := fmt.Sscan(pulse, &seq, &observed, &stamp, &draws, &first, &inputs, &last, &worst, &probe)
+		if n != 9 || e != nil || draws < 2 || draws > seq || first == 0 || probe != 1 || last > worst {
+			return m
+		}
+		m["presentations"] = draws
+		m["first_ms"] = first
+		m["inputs"] = inputs
+		m["last_ms"] = last
+		m["max_ms"] = worst
+		m["navigation"] = true
 	}
 	m["frames"] = seq
 	moved := displayClock.advance(boot, pid, seq, now)
