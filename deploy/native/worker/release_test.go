@@ -56,3 +56,23 @@ func TestReleaseResumeAndIntegrity(t *testing.T) {
 		t.Fatal("handoff")
 	}
 }
+
+func TestPromotionBinding(t *testing.T) {
+	cur := obj{"membership_id": "member", "boot": "trial", "slot": "candidate", "archive": "archive", "hdmi": "enabled", "stage": 40}
+	p := obj{"membership_id": "member", "boot": "trial", "slot": "candidate", "archive": "archive", "signature": "opaque", "schema_version": promotionSchema}
+	if !promotionBound(p, cur) {
+		t.Fatal("denied bound trial")
+	}
+	for _, k := range []string{"membership_id", "boot", "slot", "archive", "schema_version"} {
+		old := p[k]
+		p[k] = "other"
+		if promotionBound(p, cur) {
+			t.Fatal(k)
+		}
+		p[k] = old
+	}
+	cur["hdmi"] = "disabled"
+	if promotionBound(p, cur) {
+		t.Fatal("missing display")
+	}
+}

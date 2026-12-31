@@ -144,6 +144,7 @@ CREATE TEMP VIEW routing AS SELECT *,step6(1,kind,CASE op
  WHEN 'worker.leaf.publish' THEN 34 WHEN 'worker.leaf.status' THEN 35
  WHEN 'worker.generation.authorize' THEN 36 WHEN 'worker.generation.status' THEN 37
  WHEN 'worker.release.begin' THEN 38 WHEN 'worker.release.chunk' THEN 39
+ WHEN 'worker.release.approve' THEN 40
  ELSE 0 END,
  b->>'schema_version'='mncs-fabric.service-request.v0.1' AND json_type(b,'$.arguments')='object'
  AND length(CAST(a AS BLOB))<=65536 AND (SELECT count(*) FROM json_each(a))<=32
@@ -321,6 +322,32 @@ CREATE TEMP VIEW release_delivery AS SELECT worker,json_object(
  'data',(SELECT group_concat(data,'' ORDER BY seq) FROM release_data d
  WHERE d.worker=w.worker AND seq>=w.start AND seq<w.start+8)) offer
  FROM release_window w WHERE start>=0 AND start<pos AND start%8=0;
+CREATE TABLE IF NOT EXISTS promotion_offers(
+ worker TEXT PRIMARY KEY REFERENCES nodes(id), member TEXT NOT NULL, boot TEXT NOT NULL,
+ slot TEXT NOT NULL, archive TEXT NOT NULL, signature TEXT NOT NULL, issued INTEGER NOT NULL
+);
+-- Bind trial permission to the completed stream and the current connection.
+CREATE TEMP VIEW promotable AS SELECT n.id,n.member,s.target slot,s.archive,
+ n.description->>'$.os_generation.boot' boot
+ FROM nodes n JOIN release_stream s ON s.worker=n.id AND s.member=n.member
+ WHERE n.enabled AND NOT n.revoked AND n.mode='DRAINED' AND n.link>0
+ AND n.seen>=unixepoch()-20 AND n.probing IS NULL AND s.pos=(s.total+30719)/30720
+ AND s.boot<>n.description->>'$.os_generation.boot'
+ AND n.description->>'$.os_generation.slot'=s.target
+ AND n.description->>'$.os_generation.archive'=s.archive
+ AND n.description->>'$.os_generation.membership_id'=n.member
+ AND n.description->>'$.os_generation.promotion'='mncs-fabric.promotion.v1'
+ AND n.description->>'$.os_generation.hdmi'='enabled'
+ AND n.description->>'$.os_generation.stage'=40
+ AND step6(17,EXISTS(SELECT 1 FROM jobs WHERE worker=n.id AND phase<=5),
+ n.description->>'$.os_generation.trial',1,unixepoch()-s.issued,
+ NOT EXISTS(SELECT 1 FROM head WHERE worker=n.id))=1;
+CREATE TEMP VIEW promotion_delivery AS SELECT r.id,json_object(
+ 'schema_version','mncs-fabric.promotion.v1','membership_id',r.member,
+ 'boot',r.boot,'slot',r.slot,'archive',r.archive,'signature',p.signature) offer
+ FROM promotable r JOIN promotion_offers p ON p.worker=r.id AND p.member=r.member
+ AND p.boot=r.boot AND p.slot=r.slot AND p.archive=r.archive
+ WHERE unixepoch()-p.issued BETWEEN 0 AND 90;
 CREATE TABLE IF NOT EXISTS leaf_offers(
  worker TEXT PRIMARY KEY REFERENCES nodes(id), member TEXT NOT NULL,
  leaf TEXT NOT NULL, fingerprint TEXT NOT NULL, issued INTEGER NOT NULL
@@ -348,6 +375,22 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  reason=CASE WHEN phase=5 THEN 'UNKNOWN: execution deadline elapsed' ELSE 'expired in queue' END
  WHERE phase<=5 AND expires<unixepoch();
  DELETE FROM issue;
+ INSERT INTO promotion_offers
+ SELECT r.id,r.member,r.boot,r.slot,r.archive,a->>'signature',unixepoch()
+ FROM local JOIN promotable r ON r.id=a->>'worker_id'
+ WHERE route=40 AND a->>'schema_version'='mncs-fabric.promotion.v1'
+ AND (SELECT count(*) FROM json_each(a))=7 AND json_type(a,'$.signature')='text'
+ AND length(CAST(a->>'signature' AS BLOB)) BETWEEN 1 AND 1024
+ AND r.member=a->>'membership_id' AND r.boot=a->>'boot' AND r.slot=a->>'slot'
+ AND r.archive=a->>'archive'
+ ON CONFLICT(worker) DO UPDATE SET member=excluded.member,boot=excluded.boot,
+ slot=excluded.slot,archive=excluded.archive,signature=excluded.signature,issued=excluded.issued
+ WHERE promotion_offers.boot<>excluded.boot;
+ INSERT INTO answer SELECT json_object('approval',digest(p.signature),'boot',p.boot),NULL
+ FROM local JOIN promotion_offers p ON p.worker=a->>'worker_id' JOIN promotable r ON r.id=p.worker
+ WHERE route=40 AND p.boot=a->>'boot' AND r.boot=p.boot AND p.archive=a->>'archive'
+ AND p.member=a->>'membership_id' AND p.slot=a->>'slot' AND p.signature=a->>'signature'
+ AND unixepoch()-p.issued BETWEEN 0 AND 90;
  INSERT INTO release_stream
  SELECT r.id,r.member,r.boot,r.target,a->>'archive',a->>'total',a->>'signature',0,unixepoch()
  FROM local JOIN release_ready r ON r.id=a->>'worker_id'
@@ -772,6 +815,10 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  DELETE FROM send;
  INSERT INTO send SELECT 'worker.heartbeat.ack','ack-'||sid,'worker-session',
  CASE WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
+ AND EXISTS(SELECT 1 FROM promotion_delivery WHERE id=NEW.peer)
+ THEN json_object('session_id',sid,'generation',generation,'command',NULL,
+ 'promotion',json((SELECT offer FROM promotion_delivery WHERE id=NEW.peer)))
+ WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
  AND EXISTS(SELECT 1 FROM release_delivery WHERE worker=NEW.peer)
  THEN json_object('session_id',sid,'generation',generation,'command',NULL,
  'release',json((SELECT offer FROM release_delivery WHERE worker=NEW.peer)))

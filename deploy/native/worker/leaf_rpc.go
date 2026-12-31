@@ -14,6 +14,10 @@ import (
 )
 
 func leafRPC(args []string) {
+	if args[0] == "worker.release.rollout" {
+		runRollout(args)
+		return
+	}
 	if args[0] == "worker.release.upload" {
 		uploadRelease(args)
 		return

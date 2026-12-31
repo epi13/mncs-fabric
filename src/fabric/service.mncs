@@ -13,7 +13,7 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
         if phase != 1 && phase != 2 { return 0; }
         if detail >= 1 && detail <= 12 { return detail; }
         if detail >= 19 && detail <= 24 { return detail; }
-        if ((detail >= 14 && detail <= 18) || (detail >= 25 && detail <= 39)) && phase == 2 { return detail; }
+        if ((detail >= 14 && detail <= 18) || (detail >= 25 && detail <= 40)) && phase == 2 { return detail; }
         return 0;
     }
     // Session opening requires an unoccupied slot and an active grant.
@@ -63,6 +63,9 @@ fn transition(event: u64, phase: u64, detail: u64, valid: u64, age: u64, bound: 
     // An installation is never an execution command. Require drain,
     // no occupied slot, normal boot, bounded input and no rollout.
     // Sequential 30 KiB records. Only the last may be short.
+    if event == 17 {
+        return select(phase == 0 && detail == 1 && age <= 3600 && bound == 1,1,0);
+    }
     if event == 16 {
         if phase != detail || bound > 268435456 || phase >= 8739 { return 0; }
         let offset:u64=phase*30720;

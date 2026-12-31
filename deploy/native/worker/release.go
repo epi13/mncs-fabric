@@ -32,6 +32,9 @@ func uploadRelease(args []string) {
 	sig, e := io.ReadAll(io.LimitReader(os.Stdin, 1025))
 	must(e)
 	check(len(sig) > 0 && len(sig) <= 1024)
+	uploadFile(socket, worker, member, boot, target, path, sig, "")
+}
+func uploadFile(socket, worker, member, boot, target, path string, sig []byte, expected string) {
 	f, e := os.Open(path)
 	must(e)
 	defer f.Close()
@@ -40,6 +43,7 @@ func uploadRelease(args []string) {
 	size := info.Size()
 	check(info.Mode().IsRegular() && size > 0 && size <= 268435456)
 	archive := fileDigest(f)
+	check(expected == "" || archive == expected)
 	reply := operatorRPC(socket, "worker.release.begin", obj{"worker_id": worker, "membership_id": member, "boot": boot, "target": target, "schema_version": releaseSchema, "archive": archive, "total": size, "signature": string(sig)})
 	seq := num(reply["next_sequence"])
 	buf := make([]byte, recordBytes)

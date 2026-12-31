@@ -416,3 +416,21 @@ ObserveGeneration, a pinned membership and a fixed InstallTarget can opt in.
 The window expires one hour after begin. A replacement boot requires a
 fresh administrative decision. The receiver needs space for a full archive
 plus independent installer staging. Keep device credentials outside images.
+
+### Successive generation trials
+
+The native operator command worker.release.rollout SOCKET WORKER MEMBER PLAN
+reads a local mncs-fabric.rollout.v1 document. Supply worker, membership_id,
+start and releases. Each entry pins target, file, archive, signature,
+signature_digest, approval, approval_digest and expect. Digests are prefixed
+SHA-256 identities. Paths are local to the operator, never sent as commands.
+Allowed expectations are promote and a final rollback. Keep the operator
+running with the worker drained through all normal and trial boots.
+
+Event 15 in the worker policy advances through digest handoff, trial,
+25 seconds of observed display readiness, signed authorization, local
+check and selector receipt. A selector receipt alone cannot advance to
+the next upload. Require a different normal boot and session on the
+candidate. The rollback test requires the prior slot on a new boot
+without a successful selector receipt. Unexpected transitions stop the
+plan. The operator outputs one JSON record per milestone.

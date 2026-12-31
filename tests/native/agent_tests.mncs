@@ -113,3 +113,21 @@ test release_window() -> (result: TestResult) {
         && agent.step(13,2,1,0,1,1)==0;
     return from_assertion(equals_bool(true,ok,80300));
 }
+test successive_promotions() -> (result: TestResult) {
+    let ok:bool=agent.step(14,2,1,1,310,1)==1
+        && agent.step(14,2,1,1,310,0)==0
+        && agent.step(14,3,1,1,310,1)==0
+        && agent.step(14,2,1,1,1025,1)==0
+        && agent.step(15,1,1,1,0,0)==2
+        && agent.step(15,2,2,1,0,0)==3
+        && agent.step(15,3,2,1,24,0)==0
+        && agent.step(15,3,2,1,25,0)==4
+        && agent.step(15,4,2,1,0,1)==5
+        && agent.step(15,4,3,1,0,1)==0
+        && agent.step(15,5,3,0,0,1)==0
+        && agent.step(15,5,3,1,0,0)==0
+        && agent.step(15,5,3,1,0,1)==6
+        && agent.step(15,5,4,1,0,0)==7
+        && agent.step(15,5,4,1,0,1)==0;
+    return from_assertion(equals_bool(true,ok,80400));
+}

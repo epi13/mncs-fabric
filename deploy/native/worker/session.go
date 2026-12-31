@@ -25,6 +25,7 @@ type config struct {
 	Worker, Controller, Address, CA, Cert, Key, Pin, State, Python, Containment string
 	RenewalMember                                                               string
 	ObserveGeneration                                                           bool
+	ReceivePromotion                                                            bool
 	ReceiveRelease                                                              bool
 	InstallTarget                                                               string
 	Direct                                                                      bool
@@ -185,6 +186,7 @@ func session(c *tls.Conn, t *tls.Config) {
 		a := ack["payload"].(obj)
 		check(ack["message_type"] == "worker.heartbeat.ack" && a["session_id"] == sid && num(a["generation"]) == gen)
 		if a["command"] == nil {
+			receivePromotion(a["promotion"], phase)
 			if receiveRelease(a["release"], phase) {
 				continue
 			}

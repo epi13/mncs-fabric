@@ -86,3 +86,11 @@ test release_window() -> (result: TestResult) {
         && svc.transition(16,0,0,0,1,1)==0;
     return from_assertion(equals_bool(true,ok,80301));
 }
+test trial_admission() -> (result: TestResult) {
+    let ok:bool=svc.transition(17,0,1,1,3600,1)==1
+        && svc.transition(17,1,1,1,100,1)==0
+        && svc.transition(17,0,0,1,100,1)==0
+        && svc.transition(17,0,1,1,3601,1)==0
+        && svc.transition(17,0,1,1,100,0)==0;
+    return from_assertion(equals_bool(true,ok,80401));
+}

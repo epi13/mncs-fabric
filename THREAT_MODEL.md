@@ -554,3 +554,18 @@ database until superseded. Never upload machine secrets. A new boot,
 different member, stale link, undrained scheduler or live job stops delivery.
 Test out-of-order, short, corrupted, resumed and wrong-member windows.
 Boot observations alone do not constitute independent hardware attestation.
+
+### Promotion
+
+The operator can submit a detached promotion signature only over the admin
+socket. The controller joins it to the enrolled, drained, idle trial, current
+kernel boot ID and completed archive. Delivery expires after 90 seconds.
+A release signature alone does not authorize the selector change. The OS
+verifies a separate signed intent from the immutable trial root and checks
+local health. The worker must never own the selector or a producer key.
+
+An intent authorizes a specific built image with a unique release nonce.
+It is reusable on the same image if copied. The controller scopes transport
+to a boot. Local health gates and guarded recovery must work even when the
+operator stops or a receiver misreports progress. Do not infer attestation
+from a report or use a stale trial as a successful normal boot.

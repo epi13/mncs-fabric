@@ -74,6 +74,24 @@ fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) 
     // The independent installer verifies the producer signature.
     // A release window contains eight records at most. Accept the
     // exact next window only while idle on the bound normal boot.
+    // A signed promotion may cross the mailbox only on an idle trial.
+    if event == 14 {
+        if phase == 2 && kind == 1 && amount > 0 && amount <= 1024 && limit == 1 { return 1; }
+        return 0;
+    }
+    // Successive releases. kind: 1 original normal, 2 new trial, 3 new
+    // normal, 4 returned fallback. Never advance on the trial alone.
+    // Phases 1 wait for digest, 2 wait for trial, 3 observe stable health,
+    // 4 wait for decision, 5 wait for normal boot, 6 committed, 7 rollback.
+    if event == 15 {
+        if phase == 1 && kind == 1 { return 2; }
+        if phase == 2 && kind == 2 { return 3; }
+        if phase == 3 && kind == 2 && amount >= 25 && amount <= 120 { return 4; }
+        if phase == 4 && kind == 2 && limit == 1 { return 5; }
+        if phase == 5 && kind == 3 && limit == 1 { return 6; }
+        if phase == 5 && kind == 4 && limit == 0 { return 7; }
+        return 0;
+    }
     if event == 13 {
         if phase != 2 || limit == 0 || limit > 268435456 || kind == 0 || kind > limit { return 0; }
         if amount == 0 || amount > 245760 { return 0; }
