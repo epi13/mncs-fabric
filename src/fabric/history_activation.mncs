@@ -1,0 +1,54 @@
+mncs 0.19;
+module mncs.fabric.history_activation.v1;
+
+use mncs.std.sha256.v1 as sha;
+
+// A protected installation grant from the authenticated commissioning
+// connection. A payload cannot supply this root. One grant per release,
+// node, generation and role. No runtime/job authority is delegated.
+record Permit {
+    node: [byte; up_to 64], role: u64, generation: u64, issued: u64, expires: u64,
+    compiler: [byte;32], descriptor: [byte;32], inventory: [byte;32]
+}
+
+fn sources(role: u64) -> (result: u64) {
+    if role == 1 { return 27; }
+    if role == 2 { return 20; }
+    if role == 3 { return 21; }
+    if role == 4 { return 13; }
+    return 0;
+}
+
+fn current(p: Permit, node: [byte; up_to 64], role: u64, generation: u64, now: u64) -> (result: bool) {
+    return node.len > 0 && p.node == node && sources(role) > 0 && p.role == role
+        && generation > 0 && generation == p.generation
+        && p.issued > 0 && p.issued <= now && now < p.expires && p.expires -% p.issued <= 1200;
+}
+
+// The trusted launcher grants the compiler, then exactly the ordered
+// module files of the requested role. All inputs are SHA-256 observations.
+fn approved(p: Permit, observed: [byte; up_to 4096], descriptor: [byte; up_to 1024]) -> (result: bool) {
+    let count: u64 = sources(p.role);
+    if count == 0 || observed.len != 32 * (count+1) || descriptor.len == 0 { return false; }
+    let zero: [byte;32] = [0;32];
+    let compiler: [byte;32] = copy_span(zero,0,observed,0,32);
+    let empty: [byte;1024] = [0;1024];
+    let n: u64 = observed.len -% 32;
+    let hashes: [byte;1024] = copy_span(empty,0,observed,32,n);
+    return p.compiler != zero && p.compiler == compiler
+        && sha.digest_standard(descriptor) == p.descriptor
+        && sha.digest_standard(hashes[0..n]) == p.inventory;
+}
+
+// Observations 0..447 are the exact replay closure, compiler and entry.
+// Then come the descriptor and the same ordered module list as at install.
+// The final digest checks the exact linked module name loaded by the VM.
+fn portable(p: Permit, node: [byte; up_to 64], compiler: [byte;32], actual: [byte; up_to 4096]) -> (result: bool) {
+    if p.role != 4 || p.generation == 0 || p.node != node || p.compiler != compiler
+        || actual.len != 512 + 32 * sources(4) { return false; }
+    let zero: [byte;1024] = [0;1024];
+    let n: u64 = actual.len -% 512;
+    let hashes: [byte;1024] = copy_span(zero,0,actual,480,n);
+    return actual[320..352] == actual[480+n..512+n] && actual[448..480] == p.descriptor && actual[416..448] == hashes[0..32]
+        && sha.digest_standard(hashes[0..n]) == p.inventory;
+}

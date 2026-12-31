@@ -1,0 +1,75 @@
+mncs 0.19;
+module mncs.fabric.history_receiver.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.fabric.history.v1 as hist;
+use mncs.fabric.history_exchange.v1 as link;
+use mncs.fabric.history_journal.v1 as journal;
+use mncs.fabric.history_process.v1 as runner;
+
+// One invocation per authenticated stream. Only a private role-specific
+// grant can select a target or stage, and only a fresh claim can launch.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability binding capability service_clock capability fs_root capability compiler capability closure
+    effect host_read authorized_by closure
+    effect structured_read authorized_by binding
+    effect clock_read authorized_by service_clock
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+    effect process_run authorized_by compiler
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count > 1 || ctx.environment_count != 2
+        || ctx.environment[0].key != [80,65,84,72] || ctx.environment[1].key != [88,68,71,95,82,85,78,84,73,77,69,95,68,73,82] {
+        return app.failure([105,110,118,97,108,105,100,32,115,101,114,118,105,99,101,32,99,111,110,116,101,120,116,10],2);
+    }
+    // Older launchers root structured reads at cwd. In this mode the
+    // operator starts in the job directory and the child sees only stage/.
+    // No path is supplied by the peer or the service caller.
+    if ctx.argv_count == 1 {
+        if ctx.argv[0] != [115,116,97,103,101,100] || ctx.current_dir.len == 0 || ctx.current_dir.len > 1018 {
+            return app.failure([105,110,118,97,108,105,100,32,115,116,97,103,101,32,109,111,100,101,10],2);
+        }
+    }
+    let grant: link.Admission = structured_read([98,105,110,100,105,110,103,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,98,105,110,100,105,110,103,47,49]);
+    let t: hist.Target = grant.target;
+    let start: u64 = clock_read();
+    if !link.bound(grant,ctx.stdin,start) { return app.failure([117,110,98,111,117,110,100,32,114,101,113,117,101,115,116,10],3); }
+
+    let actual: [byte; up_to 4096] = host_read();
+    if !hist.pinned(actual,t) { return app.failure([112,105,110,32,100,114,105,102,116,10],3); }
+    let decision: journal.Decision = journal.reserve(ctx.stdin);
+    let now: u64 = clock_read();
+    if !decision.won {
+        if now >= start && link.matches(decision.cached,ctx.stdin,t,now/1000) { return app.success(decision.cached); }
+        return app.failure([111,117,116,99,111,109,101,32,117,110,107,110,111,119,110,44,32,114,101,99,111,110,99,105,108,101,10],4);
+    }
+    let limit: u64 = hist.remaining(t,now);
+    if now < start || limit == 0 { return app.failure([101,120,112,105,114,101,100,10],4); }
+    let reservation: hist.Reservation = hist.Reservation { target: t, peer: grant.peer, staged: grant.staged,
+        reserved: grant.authorized_job, won: decision.won };
+    let args: [[byte; up_to 1024]; up_to 256] = hist.replay(ctx.stdin,reservation,now);
+    if args.len != 9 { return app.failure([117,110,118,101,114,105,102,105,101,100,32,115,116,97,103,101,10],3); }
+    let child: app.ApplicationExit = launch(ctx,args,limit);
+    let end: u64 = clock_read();
+    if child.exit_code != 0 || child.stderr.len != 0 { return app.failure([103,117,101,115,116,32,102,97,105,108,101,100,10],4); }
+    let data: [byte; up_to 1024] = link.response(ctx.stdin,end/1000,child.stdout);
+    if end < now || end -% now >= limit || !link.matches(data,ctx.stdin,t,end/1000) {
+        return app.failure([105,110,99,111,109,112,108,101,116,101,32,111,98,115,101,114,118,97,116,105,111,110,10],4);
+    }
+    if !journal.commit(data) { return app.failure([99,111,109,109,105,116,32,117,110,99,101,114,116,97,105,110,10],4); }
+    return app.success(data);
+}
+
+fn launch(ctx: app.ApplicationContext, args: [[byte; up_to 1024]; up_to 256], limit: u64) -> (result: app.ApplicationExit)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    if ctx.argv_count == 0 { return runner.run(ctx,args,limit); }
+    let n: u64 = ctx.current_dir.len;
+    let base: [byte;1024] = [0;1024];
+    let suffix: [byte;6] = [47,115,116,97,103,101];
+    let cwd: [byte;1024] = copy_span(copy_span(base,0,ctx.current_dir,0,n),n,suffix,0,6);
+    let guest: app.ApplicationContext = app.ApplicationContext { ..ctx, current_dir: cwd[0..n+6] };
+    return runner.run(guest,args,limit);
+}

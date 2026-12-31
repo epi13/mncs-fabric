@@ -1,0 +1,56 @@
+mncs 0.19;
+module mncs.fabric.history_stage.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.fabric.history.v1 as hist;
+use mncs.fabric.history_exchange.v1 as link;
+
+// A one-way transfer to an authenticated, dedicated stage endpoint.
+// It cannot dispatch or attest remote commit. The receiver verifies the
+// archive before unpacking, then pins all inputs again before execution.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability binding capability transport capability archive capability service_clock
+    effect structured_read authorized_by binding
+    effect clock_read authorized_by service_clock
+    effect host_read authorized_by archive
+    effect process_run authorized_by transport
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count > 1 || ctx.stdin.len != 0 || ctx.environment_count != 1 {
+        return app.failure([105,110,118,97,108,105,100,32,115,116,97,103,101,32,99,111,110,116,101,120,116,10],2);
+    }
+    let g: link.Admission = structured_read([98,105,110,100,105,110,103,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,98,105,110,100,105,110,103,47,49]);
+    let e: link.Endpoint = structured_read([115,116,97,103,101,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,101,110,100,112,111,105,110,116,47,49]);
+    let dest: [byte; up_to 1024] = stage_endpoint(ctx,e);
+    let observed: [byte; up_to 4096] = host_read();
+    let start: u64 = clock_read();
+    let t: hist.Target = g.target;
+    let packet: [byte; up_to 1024] = hist.request(t,g.peer,start/1000,0);
+    if dest.len == 0 || !link.bound(g,packet,start) || t.binding.files != 12 || t.binding.bytes != 62613
+        || t.binding.inventory != [1,227,194,208,219,112,146,122,82,124,53,146,19,213,221,15,180,161,245,169,9,109,240,52,41,7,136,238,109,118,77,223]
+        || observed != [231,80,245,139,254,49,76,123,27,103,75,17,100,67,189,165,233,136,36,171,170,209,123,208,141,0,156,40,67,87,64,192] { return app.failure([117,110,97,112,112,114,111,118,101,100,32,115,116,97,103,101,10],3); }
+    let path: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let left: u64 = hist.remaining(t,start);
+    let request: proc.ProcessRequest = proc.ProcessRequest {
+        program: [115,111,99,97,116], argv: [[45,117],[79,80,69,78,58,104,105,115,116,111,114,121,46,116,97,114,44,114,100,111,110,108,121],dest], argv_count: 3,
+        current_dir: ctx.current_dir, environment: [path], environment_count: 1,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 64, stderr_limit: 1024,
+        deadline_ms: select(left > 30000,30000,left)
+    };
+    let r: proc.ProcessResult = process_run(request);
+    if !r.has_exit_code || !r.success || r.exit_code != 0 || r.timed_out || r.stdout.len != 0 || r.stderr_truncated || r.stdout_truncated {
+        return app.failure([115,116,97,103,101,32,117,110,99,101,114,116,97,105,110,10],4);
+    }
+    return app.success([115,101,110,116,44,32,118,101,114,105,102,121,32,114,101,99,101,105,118,101,114,10]);
+}
+
+fn stage_endpoint(ctx: app.ApplicationContext, e: link.Endpoint) -> (result: [byte; up_to 1024])
+    capability binding effect structured_read authorized_by binding
+{
+    if ctx.argv_count == 0 { return link.endpoint(e,false); }
+    if ctx.argv[0] != [114,101,118,101,114,115,101] { return []; }
+    let source: link.Endpoint = structured_read([115,111,117,114,99,101,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,101,110,100,112,111,105,110,116,47,49]);
+    return link.listen(e,source.address,false);
+}

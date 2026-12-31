@@ -1,0 +1,30 @@
+mncs 0.19;
+module mncs.fabric.history_worker.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.fabric.history_process.v1 as runner;
+use mncs.fabric.history.v1 as hist;
+
+// The supervisor supplies a fresh, private winning reservation and a
+// verified immutable working directory. The packet cannot name a file,
+// influence process arguments, or grant a capability.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability history_reservation capability worker_clock capability compiler
+    effect structured_read authorized_by history_reservation
+    effect clock_read authorized_by worker_clock
+    effect process_run authorized_by compiler
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 0 || ctx.stdin.len < 177 || ctx.stdin.len > 240
+        || ctx.environment_count == 0 || ctx.environment_count > 2 || ctx.environment[0].key != [80,65,84,72] {
+        return app.failure([101,120,112,101,99,116,101,100,32,97,32,115,105,110,103,108,101,32,104,105,115,116,111,114,121,32,112,97,99,107,101,116,10],2);
+    }
+    let grant: hist.Reservation = structured_read([114,101,115,101,114,118,97,116,105,111,110,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,114,101,115,101,114,118,97,116,105,111,110,47,49]);
+    let start: u64 = clock_read();
+    let args: [[byte; up_to 1024]; up_to 256] = hist.replay(ctx.stdin,grant,start);
+    let deadline: u64 = hist.remaining(grant.target,start);
+    if args.len != 9 || deadline == 0 { return app.failure([104,105,115,116,111,114,121,32,114,101,115,101,114,118,97,116,105,111,110,32,114,101,106,101,99,116,101,100,10],3); }
+    let observation: app.ApplicationExit = runner.run(ctx,args,deadline);
+    let end: u64 = clock_read();
+    if end < start || end -% start >= deadline { return app.failure([104,105,115,116,111,114,121,32,100,101,97,100,108,105,110,101,32,117,110,99,101,114,116,97,105,110,10],124); }
+    return observation;
+}

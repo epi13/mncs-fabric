@@ -1,0 +1,163 @@
+mncs 0.19;
+module mncs.fabric.history_exchange.v1;
+
+use mncs.fabric.history.v1 as hist;
+use mncs.fabric.foreground.v1 as pin;
+use mncs.fabric.foreground_wire.v1 as wire;
+use mncs.std.sha256.v1 as sha;
+use mncs.std.byte_writer.v1 as bw;
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+
+// Private job configuration. No field in these records comes from
+// an inbound frame. Only numeric addresses reach the transport provider.
+record Endpoint { address: [u64;4], port: u64 }
+record Admission { target: hist.Target, peer: hist.Peer, authorized_job: [byte;32], staged: pin.Staged }
+
+fn bound(a: Admission, packet: [byte; up_to 1024], ms: u64) -> (result: bool) {
+    return a.authorized_job == a.target.binding.job && hist.remaining(a.target,ms) > 0
+        && packet.len >= 177 && packet.len <= 240 && packet == hist.request(a.target,a.peer,ms / 1000,0);
+}
+
+// Response kind 2 carries only a committed successful observation.
+// The digest covers every request byte, including target, lease and pins.
+// No status flag on the wire can grant authentication or success.
+fn response(packet: [byte; up_to 1024], end: u64, out: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    if packet.len < 177 || packet.len > 240 || out.len == 0 || out.len > 64 || end == 0 { return []; }
+    let header: [byte;8] = [77,78,67,83,1,9,2,out.len as byte];
+    let zero: [byte;1024] = [0;1024];
+    let head: [byte;1024] = copy_span(copy_span(zero,0,header,0,8),8,sha.digest_standard(packet),0,32);
+    let data: [byte;1024] = copy_span(wire.put64(head,40,end),48,out,0,out.len);
+    return data[0..48+out.len];
+}
+
+fn completed(data: [byte; up_to 1024]) -> (result: u64) {
+    if data.len < 49 || data.len > 112 { return 0; }
+    iterate i up_to 8 carrying value: u64 = 0 {
+        next value = value | ((data[40+i] as u64) << (i*8));
+    }
+    return value;
+}
+
+fn matches(data: [byte; up_to 1024], packet: [byte; up_to 1024], t: hist.Target, now: u64) -> (result: bool) {
+    let end: u64 = completed(data);
+    if !hist.valid(t) || end < t.issued || end >= t.binding.expires || end > now || data.len < 49 || data.len > 112 { return false; }
+    return data == response(packet,end,data[48..data.len]);
+}
+
+fn endpoint(e: Endpoint, controller: bool) -> (result: [byte; up_to 1024]) {
+    if e.port == 0 || e.port > 65535 { return []; }
+    iterate i up_to 4 carrying w: bw.ByteWriter = bw.append(bw.open(),[79,80,69,78,83,83,76,58]) {
+        if e.address[i] > 255 { return []; }
+        next w = bw.put(bw.put_u64(w,e.address[i]),select(i == 3,58,46) as byte);
+    }
+    // The operator pins one peer leaf per link in peer.pem. Never copy
+    // these private directories into the execution stage.
+    let head: bw.ByteWriter = bw.append(bw.put_u64(w,e.port),[44,118,101,114,105,102,121,61,49,44,109,105,110,45,112,114,111,116,111,45,118,101,114,115,105,111,110,61,84,76,83,49,46,51,44,99,97,102,105,108,101,61,112,101,101,114,46,112,101,109,44,99,101,114,116,61,99,101,114,116,46,112,101,109,44,107,101,121,61,107,101,121,46,112,101,109,44,99,111,109,109,111,110,110,97,109,101,61]);
+    if controller { return bw.finish(bw.append(head,[99,111,110,116,114,111,108,108,101,114])); }
+    return bw.finish(bw.append(head,[119,111,114,107,101,114]));
+}
+
+fn send(ctx: app.ApplicationContext, e: Endpoint, controller: bool, data: [byte; up_to 1024], budget: u64) -> (result: [byte; up_to 1024])
+    capability transport
+    effect process_run authorized_by transport
+{
+    return transmit(ctx,e,controller,data,budget,false);
+}
+
+// Some TLS stream providers consume exactly one pre-negotiated frame
+// before returning a reply. Do not close their write side on stdin EOF.
+// A cold worker may spend over a minute admitting the verified closure.
+// Reserve 15 s for the reverse request and up to 180 s for startup and
+// receipt. The outer Control hop includes controller startup and commit.
+// The absolute lease always wins. No retry or clock extension.
+fn hop_budget(left: u64, controller: bool) -> (result: u64) {
+    let ceiling: u64 = select(controller,240000,180000);
+    return select(left > ceiling,ceiling,left);
+}
+
+fn request_budget(left: u64) -> (result: u64) {
+    return select(left > 30000,15000,left/2);
+}
+
+fn receipt_budget(left: u64) -> (result: u64) {
+    return hop_budget(left -% request_budget(left),false);
+}
+
+fn transmit(ctx: app.ApplicationContext, e: Endpoint, controller: bool, data: [byte; up_to 1024], budget: u64, framed: bool) -> (result: [byte; up_to 1024])
+    capability transport
+    effect process_run authorized_by transport
+{
+    let base: [byte; up_to 1024] = endpoint(e,controller);
+    let dest: [byte; up_to 1024] = destination(base,framed);
+    if budget == 0 || dest.len == 0 || data.len < 177 || data.len > 240 || ctx.environment_count != 2
+        || ctx.environment[0].key != [80,65,84,72] || ctx.environment[1].key != [88,68,71,95,82,85,78,84,73,77,69,95,68,73,82] { return []; }
+    let path: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let runtime: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
+    let request: proc.ProcessRequest = proc.ProcessRequest {
+        program: [115,111,99,97,116], argv: [[45,116,50,52,48],[83,84,68,73,79],dest], argv_count: 3, current_dir: ctx.current_dir,
+        environment: [path,runtime], environment_count: 2,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: data, stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 112, stderr_limit: 1024,
+        deadline_ms: hop_budget(budget,controller)
+    };
+    let r: proc.ProcessResult = process_run(request);
+    if !r.has_exit_code || !r.success || r.exit_code != 0 || r.timed_out || r.stdout_truncated || r.stderr_truncated { return []; }
+    return r.stdout;
+}
+
+fn destination(base: [byte; up_to 1024], framed: bool) -> (result: [byte; up_to 1024]) {
+    if !framed || base.len == 0 { return base; }
+    return bw.finish(bw.append(bw.append(bw.open(),base),[44,115,104,117,116,45,110,111,110,101]));
+}
+
+// Reverse TLS is an explicit operator-selected mode for a worker behind
+// NAT. The controller pins the worker leaf and limits the source to one
+// unicast address. The wire never supplies either address or the port.
+fn unicast(ip: [u64;4]) -> (result: bool) {
+    return ip[0] != 0 && ip[0] < 224 && ip[1] <= 255 && ip[2] <= 255 && ip[3] <= 255;
+}
+
+fn ip_text(start: bw.ByteWriter, ip: [u64;4]) -> (result: bw.ByteWriter) {
+    iterate i up_to 3 carrying w: bw.ByteWriter = start {
+        next w = bw.put(bw.put_u64(w,ip[i]),46);
+    }
+    return bw.put_u64(w,ip[3]);
+}
+
+fn listen(e: Endpoint, source: [u64;4], reply: bool) -> (result: [byte; up_to 1024]) {
+    if e.port < 1024 || e.port > 65534 || !unicast(e.address) || !unicast(source) { return []; }
+    let w: bw.ByteWriter = bw.put_u64(bw.append(bw.open(),[79,80,69,78,83,83,76,45,76,73,83,84,69,78,58]),e.port + select(reply,1,0));
+    let local: bw.ByteWriter = ip_text(bw.append(w,[44,98,105,110,100,61]),e.address);
+    let remote: bw.ByteWriter = ip_text(bw.append(local,[44,114,97,110,103,101,61]),source);
+    return bw.finish(bw.append(remote,[47,51,50,44,114,101,117,115,101,97,100,100,114,44,118,101,114,105,102,121,61,49,44,109,105,110,45,112,114,111,116,111,45,118,101,114,115,105,111,110,61,84,76,83,49,46,51,44,99,97,102,105,108,101,61,112,101,101,114,46,112,101,109,44,99,101,114,116,61,99,101,114,116,46,112,101,109,44,107,101,121,61,107,101,121,46,112,101,109,44,99,111,109,109,111,110,110,97,109,101,61,119,111,114,107,101,114]));
+}
+
+// Separate one-use request and receipt streams avoid half-close
+// dependencies on the peer. Both connections authenticate the same leaf.
+fn reverse(ctx: app.ApplicationContext, e: Endpoint, source: [u64;4], data: [byte; up_to 1024], budget: u64) -> (result: [byte; up_to 1024])
+    capability transport
+    effect process_run authorized_by transport
+{
+    let dest: [byte; up_to 1024] = listen(e,source,false);
+    if dest.len == 0 || data.len < 177 || data.len > 240 || budget < 2 || ctx.environment_count != 2 { return []; }
+    let path: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let runtime: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
+    let send_request: proc.ProcessRequest = proc.ProcessRequest {
+        program: [115,111,99,97,116], argv: [[45,117],[83,84,68,73,79],dest], argv_count: 3, current_dir: ctx.current_dir,
+        environment: [path,runtime], environment_count: 2,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: data, stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 112, stderr_limit: 1024,
+        deadline_ms: request_budget(budget)
+    };
+    let sent: proc.ProcessResult = process_run(send_request);
+    if !sent.has_exit_code || !sent.success || sent.exit_code != 0 || sent.timed_out
+        || sent.stdout.len != 0 || sent.stdout_truncated || sent.stderr_truncated { return []; }
+    let receive: proc.ProcessRequest = proc.ProcessRequest { ..send_request,
+        argv: [[45,117],listen(e,source,true),[83,84,68,73,79]], stdin: [], deadline_ms: receipt_budget(budget) };
+    let r: proc.ProcessResult = process_run(receive);
+    if !r.has_exit_code || !r.success || r.exit_code != 0 || r.timed_out || r.stdout_truncated || r.stderr_truncated { return []; }
+    return r.stdout;
+}

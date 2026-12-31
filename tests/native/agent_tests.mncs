@@ -2,6 +2,12 @@ mncs 0.19;
 module mncs.fabric.tests.agent;
 use mncs.test.assertions;
 use mncs.test.suite;
+use mncs.fabric.history.v1 as hist;
+use mncs.fabric.history_reconcile.v1 as review;
+use mncs.fabric.history_activation.v1 as activation;
+use mncs.std.sha256.v1 as sha;
+use mncs.fabric.history_exchange.v1 as link;
+use mncs.fabric.foreground.v1 as pin;
 use mncs.fabric.agent.v1 as agent;
 use mncs.fabric.console.v1 as con;
 use mncs.fabric.run_app.v1 as job;
@@ -83,4 +89,181 @@ test private_console_protocol() -> (result: TestResult) {
         && !con.verified(quit.state,con.Closing { ..done, timed_out: true })
         && !con.verified(quit.state,con.Closing { ..done, exit_code: 1 });
     return from_assertion(equals_bool(true, ok, 80131));
+}
+
+fn history_target() -> (result: hist.Target) {
+    return hist.Target { node: [97], issued: 100, binding: pin.Binding { job: [1;32], inventory: [2;32],
+        compiler: [3;32], provider: [4;32], files: 10, bytes: 35000, lease: 7, expires: 500 } };
+}
+test history_requires_negotiation_and_one_reservation() -> (result: TestResult) {
+    let t: hist.Target = history_target();
+    let p: hist.Peer = hist.Peer { node: t.node, current: true, ready: true, authenticated: true,
+        history_v1: true, compiler: [3;32], provider: [4;32] };
+    let s: pin.Staged = pin.Staged { verified: true, inventory: [2;32], files: 10, bytes: 35000, fresh_scratch: false };
+    let packet: [byte; up_to 1024] = hist.request(t,p,101,0);
+    if packet.len != 177 { return from_assertion(equals_bool(true,false,80540)); }
+    let blank: [byte;1024] = [0;1024];
+    let changed: [byte;1024] = replace(copy_span(blank,0,packet,0,177),6,2);
+    let v: [[byte; up_to 1024]; up_to 256] = hist.worker(packet,t,p,102,s,[1;32],true);
+    if v.len != 9 { return from_assertion(equals_bool(true,false,80541)); }
+    let ok: bool = v[2] == [45,45,110,111,45,99,97,99,104,101] && v[5] == [45,45,103,114,97,110,116,45,116,105,109,101] && v[6] == [99,108,111,99,107,95,99,97,112]
+        && v[7] == [45,45] && v[8] == [51,50] && job.arguments([[104,105,115,116,111,114,121,51,50],[1]]).len == 0
+        && agent.step(2,2,9,1,1,1024) == 0 && agent.step(2,1,9,1,0,1024) == 0
+        && hist.request(t,hist.Peer { ..p, history_v1: false },101,0).len == 0
+        && hist.request(t,hist.Peer { ..p, authenticated: false },101,0).len == 0
+        && hist.request(t,hist.Peer { ..p, compiler: [7;32] },101,0).len == 0
+        && hist.request(t,hist.Peer { ..p, node: [98] },101,0).len == 0
+        && hist.route(t,p,101,1) == 3 && hist.route(t,p,501,2) == 2
+        && hist.request(t,p,101,1).len == 0 && hist.request(t,p,101,2).len == 0
+        && hist.worker(packet,t,p,500,s,[1;32],true).len == 0
+        && hist.worker(packet[0..176],t,p,101,s,[1;32],true).len == 0
+        && hist.worker(changed[0..177],t,p,101,s,[1;32],true).len == 0
+        && hist.worker(packet,t,p,101,s,[1;32],false).len == 0
+        && hist.worker(packet,t,p,101,s,[5;32],true).len == 0
+        && hist.worker(packet,t,p,101,pin.Staged { ..s, verified: false },[1;32],true).len == 0;
+    return from_assertion(equals_bool(true,ok,80542));
+}
+
+test history_preserves_uncertainty() -> (result: TestResult) {
+    let t: hist.Target = history_target();
+    let r: hist.Receipt = hist.Receipt { node: t.node, job: [1;32], inventory: [2;32], compiler: [3;32],
+        provider: [4;32], lease: 7, completed: 130, authenticated: true, committed: true, exited: true,
+        code: 0, timeout: false, truncated: false, fallback: false, stdout: [65], stderr: [] };
+    let ok: bool = hist.returned(t,r) && !hist.returned(t,hist.Receipt { ..r, node: [98] })
+        && !hist.returned(t,hist.Receipt { ..r, job: [2;32] })
+        && !hist.returned(t,hist.Receipt { ..r, committed: false })
+        && !hist.returned(t,hist.Receipt { ..r, authenticated: false })
+        && !hist.returned(t,hist.Receipt { ..r, fallback: true })
+        && !hist.returned(t,hist.Receipt { ..r, truncated: true })
+        && !hist.returned(t,hist.Receipt { ..r, code: 1 })
+        && !hist.returned(t,hist.Receipt { ..r, completed: 501 });
+    return from_assertion(equals_bool(true,ok,80543));
+}
+
+test history_packet_lifetime_and_stage() -> (result: TestResult) {
+    let sample: hist.Target = history_target();
+    let b: pin.Binding = pin.Binding { ..sample.binding, files: 12, bytes: 62613, inventory: [1,227,194,208,219,112,146,122,82,124,53,146,19,213,221,15,180,161,245,169,9,109,240,52,41,7,136,238,109,118,77,223] };
+    let t: hist.Target = hist.Target { ..sample, binding: b };
+    let p: hist.Peer = hist.Peer { node: t.node, current: true, ready: true, authenticated: true,
+        history_v1: true, compiler: b.compiler, provider: b.provider };
+    let s: pin.Staged = pin.Staged { verified: true, inventory: b.inventory, files: 12, bytes: 62613, fresh_scratch: false };
+    let r: hist.Reservation = hist.Reservation { target: t, peer: p, staged: s, reserved: b.job, won: true };
+    let packet: [byte; up_to 1024] = hist.request(t,p,101,0);
+    let ok: bool = hist.remaining(t,99999) == 0 && hist.remaining(t,100000) == 300000
+        && hist.remaining(t,499999) == 1 && hist.remaining(t,500000) == 0
+        && hist.replay(packet,r,101000).len == 9 && hist.replay(packet,r,500000).len == 0
+        && hist.replay(packet,hist.Reservation { ..r, won: false },101000).len == 0
+        && hist.replay(packet,hist.Reservation { ..r, staged: pin.Staged { ..s, fresh_scratch: true } },101000).len == 0
+        && hist.replay(packet,hist.Reservation { ..r, target: sample },101000).len == 0;
+    return from_assertion(equals_bool(true,ok,80544));
+}
+
+test reply_binds_request_length_and_lease() -> (result: TestResult) {
+    let t: hist.Target = history_target();
+    let p: hist.Peer = hist.Peer { node: t.node, current: true, ready: true, authenticated: true,
+        history_v1: true, compiler: [3;32], provider: [4;32] };
+    let packet: [byte; up_to 1024] = hist.request(t,p,101,0);
+    let other: [byte; up_to 1024] = hist.request(hist.Target { ..t, binding: pin.Binding { ..t.binding, job: [9;32] } },p,101,0);
+    let data: [byte; up_to 1024] = link.response(packet,102,[49,10]);
+    if data.len != 50 { return from_assertion(equals_bool(true,false,80545)); }
+    let dest: link.Endpoint = link.Endpoint { address: [127,0,0,1], port: 443 };
+    let ok: bool = link.matches(data,packet,t,102) && !link.matches(data,other,t,102)
+        && !link.matches(data[0..49],packet,t,102) && !link.matches([],packet,t,102)
+        && !link.matches(data,packet,t,101) && !link.matches(link.response(packet,99,[49]),packet,t,102)
+        && !link.matches(link.response(packet,500,[49]),packet,t,500)
+        && link.destination([],true).len == 0
+        && link.destination([65],false) == [65]
+        && link.destination([65],true) == [65,44,115,104,117,116,45,110,111,110,101]
+        && link.endpoint(dest,true).len > 0 && link.endpoint(dest,true) != link.endpoint(dest,false)
+        && link.endpoint(link.Endpoint { ..dest, port: 65536 },true).len == 0
+        && link.endpoint(link.Endpoint { ..dest, address: [256,1,1,1] },false).len == 0;
+    return from_assertion(equals_bool(true,ok,80546));
+}
+
+test installation_is_specific_to_one_authenticated_release() -> (result: TestResult) {
+    let files: [byte;640] = [7;640];
+    let grant: activation.Permit = activation.Permit { node: [97], role: 2, generation: 3, issued: 10, expires: 80,
+        compiler: [7;32], descriptor: sha.digest_standard([65]), inventory: sha.digest_standard(files) };
+    let release: [byte;672] = [7;672];
+    let ok: bool = activation.current(grant,[97],2,3,10)
+        && !activation.current(grant,[98],2,3,11)
+        && !activation.current(grant,[97],3,3,11)
+        && !activation.current(grant,[97],2,2,11)
+        && !activation.current(grant,[97],2,3,9)
+        && !activation.current(grant,[97],2,3,80)
+        && !activation.current(activation.Permit { ..grant, expires: 1211 },[97],2,3,11)
+        && activation.sources(0) == 0 && activation.sources(4) == 13 && activation.sources(5) == 0
+        && activation.approved(grant,release,[65])
+        && !activation.approved(grant,release,[66])
+        && !activation.approved(grant,release[0..640],[65])
+        && !activation.approved(grant,replace(release,0,8),[65])
+        && !activation.approved(grant,replace(release,671,8),[65]);
+    return from_assertion(equals_bool(true,ok,80547));
+}
+
+test reverse_is_explicit_and_bounded() -> (result: TestResult) {
+    let e: link.Endpoint = link.Endpoint { address: [127,0,0,1], port: 31000 };
+    let ip: [u64;4] = [192,168,1,2];
+    let ok: bool = link.listen(e,ip,false).len > 0 && link.listen(e,ip,false) != link.listen(e,ip,true)
+        && link.listen(link.Endpoint { ..e, port: 65535 },ip,true).len == 0
+        && link.listen(link.Endpoint { ..e, port: 443 },ip,false).len == 0
+        && link.listen(link.Endpoint { ..e, address: [0;4] },ip,false).len == 0
+        && link.listen(e,[1,2,3,256],true).len == 0 && link.listen(e,[0;4],false).len == 0;
+    return from_assertion(equals_bool(true,ok,80548));
+}
+
+test portable_requires_the_activated_closure_and_exact_linked_entry() -> (result: TestResult) {
+    let hashes: [byte;416] = [7;416];
+    let p: activation.Permit = activation.Permit { node: [97], role: 4, generation: 4, issued: 10,
+        expires: 80, compiler: [3;32], descriptor: [7;32], inventory: sha.digest_standard(hashes) };
+    let observed: [byte;928] = [7;928];
+    let ok: bool = activation.portable(p,[97],[3;32],observed)
+        && !activation.portable(p,[98],[3;32],observed)
+        && !activation.portable(p,[97],[5;32],observed)
+        && !activation.portable(activation.Permit { ..p, role: 3 },[97],[3;32],observed)
+        && !activation.portable(p,[97],[3;32],observed[0..896])
+        && !activation.portable(p,[97],[3;32],replace(observed,320,6))
+        && !activation.portable(p,[97],[3;32],replace(observed,416,6))
+        && !activation.portable(p,[97],[3;32],replace(observed,448,6))
+        && !activation.portable(p,[97],[3;32],replace(observed,895,6))
+        && !activation.portable(p,[97],[3;32],replace(observed,927,6));
+    return from_assertion(equals_bool(true,ok,80549));
+}
+
+test cold_start_has_time_without_extending_the_lease() -> (result: TestResult) {
+    let ok: bool = link.request_budget(0) == 0 && link.receipt_budget(0) == 0
+        && link.request_budget(2) == 1 && link.receipt_budget(2) == 1
+        && link.receipt_budget(29999) == 15000 && link.request_budget(30000) == 15000
+        && link.receipt_budget(30001) == 15001 && link.receipt_budget(90000) == 75000
+        && link.receipt_budget(300000) == 180000 && link.hop_budget(300000,false) == 180000
+        && link.hop_budget(300000,true) == 240000 && link.hop_budget(4000,true) == 4000
+        && link.request_budget(300000) + link.receipt_budget(300000) < link.hop_budget(300000,true);
+    return from_assertion(equals_bool(true,ok,80550));
+}
+
+test archive_closure_requires_post_expiry_custody() -> (result: TestResult) {
+    let t: hist.Target = history_target();
+    let p: hist.Peer = hist.Peer { node: t.node, current: true, ready: true, authenticated: true,
+        history_v1: true, compiler: [3;32], provider: [4;32] };
+    let s: pin.Staged = pin.Staged { verified: true, inventory: [2;32], files: 10, bytes: 35000, fresh_scratch: false };
+    let g: link.Admission = link.Admission { target: t, peer: p, authorized_job: t.binding.job, staged: s };
+    let packet: [byte; up_to 1024] = hist.request(t,p,101,0);
+    let o: review.Observation = review.Observation { node: t.node, job: t.binding.job, worker_binding: [5;32],
+        transcript: [5;32], observed: 500, authenticated: true, archived: true, retired: true, readable: true, entries: 0 };
+    let blank: [byte;160] = [5;160];
+    let a: [byte;160] = copy_span(blank,64,sha.digest_standard(packet),0,32);
+    let ok: bool = review.eligible(g,packet,o,a,500)
+        && !review.eligible(g,packet,o,a,499) && !review.eligible(g,packet,o,blank,501)
+        && !review.eligible(g,packet,o,[],501)
+        && !review.eligible(g,packet,review.Observation { ..o, observed: 499 },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, entries: 1 },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, readable: false },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, authenticated: false },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, retired: false },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, archived: false },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, job: [6;32] },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, worker_binding: [6;32] },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, transcript: [6;32] },a,501)
+        && !review.eligible(g,packet,review.Observation { ..o, node: [98] },a,501);
+    return from_assertion(equals_bool(true,ok,80551));
 }

@@ -1,0 +1,78 @@
+mncs 0.19;
+module mncs.fabric.history_portable.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.sha256.v1 as sha;
+use mncs.fabric.history.v1 as hist;
+use mncs.fabric.history_exchange.v1 as link;
+use mncs.fabric.history_activation.v1 as activation;
+use mncs.environment.replay_bench.v1 as guest;
+
+record Claim { request: [byte;32] }
+record Receipt { request: [byte;32], end: u64, output: [byte; up_to 1024], seal: [byte;32] }
+
+// The private launcher verifies the archive before loading any modules.
+// One fresh VM, no process grant. The linked, reviewed entry has only
+// clock_read and receives neither the service context nor any host path.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability binding capability clock_cap capability fs_root capability closure
+    effect host_read authorized_by closure
+    effect structured_read authorized_by binding
+    effect structured_write authorized_by binding
+    effect clock_read authorized_by clock_cap
+    effect fs_list authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 0 || ctx.environment_count != 0 {
+        return app.failure([98,97,100,32,99,111,110,116,101,120,116,10],2);
+    }
+    let p: activation.Permit = structured_read([97,99,116,105,118,97,116,105,111,110,47,97,99,116,105,118,101,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,105,110,115,116,97,108,108,47,49]);
+    let grant: link.Admission = structured_read([98,105,110,100,105,110,103,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,98,105,110,100,105,110,103,47,49]);
+    let t: hist.Target = grant.target;
+    let start: u64 = clock_read();
+    if !link.bound(grant,ctx.stdin,start) { return app.failure([117,110,98,111,117,110,100,32,114,101,113,117,101,115,116,10],3); }
+
+    let actual: [byte; up_to 4096] = host_read();
+    if !activation.portable(p,t.node,t.binding.compiler,actual) { return app.failure([105,110,97,99,116,105,118,101,32,114,111,108,101,10],3); }
+    if !hist.pinned(actual[0..448],t) { return app.failure([112,105,110,32,100,114,105,102,116,10],3); }
+    let claim: Claim = Claim { request: sha.digest_standard(ctx.stdin) };
+    let path: [byte; up_to 64] = [115,116,97,116,101,47,114,101,115,101,114,118,101,100,46,106,115,111,110];
+    let schema: [byte; up_to 64] = [109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,99,108,97,105,109,47,49];
+    let result_path: [byte; up_to 64] = [115,116,97,116,101,47,99,111,109,112,108,101,116,101,46,106,115,111,110];
+    let result_schema: [byte; up_to 64] = [109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,114,101,115,117,108,116,47,49];
+    let count: u64 = fs_list_count();
+    if count != 0 && count != 3 { return app.failure([111,117,116,99,111,109,101,32,117,110,107,110,111,119,110,10],4); }
+    if count == 0 {
+        let name_lock: [byte;4] = [108,111,99,107];
+        let lock: u64 = fs_create_file(name_lock,claim.request);
+        if lock != 0 { return app.failure([111,99,99,117,112,105,101,100,10],4); }
+        if structured_write(path,schema,claim) == 0 { return app.failure([99,108,97,105,109,32,102,97,105,108,101,100,10],4); }
+    }
+    let saved: Claim = structured_read(path,schema);
+    let now: u64 = clock_read();
+    let limit: u64 = hist.remaining(t,now);
+    if saved.request != claim.request || now < start || limit == 0 { return app.failure([99,108,97,105,109,32,114,101,102,117,115,101,100,10],4); }
+    let r: hist.Reservation = hist.Reservation { target: t, peer: grant.peer, staged: grant.staged,
+        reserved: grant.authorized_job, won: count == 0 };
+    if count == 0 {
+        let args: [[byte; up_to 1024]; up_to 256] = hist.replay(ctx.stdin,r,now);
+        if args.len != 9 { return app.failure([115,116,97,103,101,32,114,101,102,117,115,101,100,10],3); }
+        let child: app.ApplicationExit = guest.main(app.ApplicationContext {
+            application_identity: [0;32], argv: [[51,50]], argv_count: 1,
+            stdin: [], environment: [], environment_count: 0, current_dir: [] });
+        let end: u64 = clock_read();
+        let data: [byte; up_to 1024] = link.response(ctx.stdin,end/1000,child.stdout);
+        if child.exit_code != 0 || child.stderr.len != 0 || end < now || end -% now >= limit
+            || !link.matches(data,ctx.stdin,t,end/1000) { return app.failure([105,110,99,111,109,112,108,101,116,101,10],4); }
+        let receipt: Receipt = Receipt { request: claim.request, end: end/1000, output: child.stdout, seal: sha.digest_standard(data) };
+        if structured_write(result_path,result_schema,receipt) == 0 { return app.failure([99,111,109,109,105,116,32,117,110,99,101,114,116,97,105,110,10],4); }
+    }
+    let done: Receipt = structured_read(result_path,result_schema);
+    let reply: [byte; up_to 1024] = link.response(ctx.stdin,done.end,done.output);
+    let stop: u64 = clock_read();
+    if done.request != claim.request || done.seal != sha.digest_standard(reply) || stop < now
+        || stop -% now >= limit || !link.matches(reply,ctx.stdin,t,stop/1000) {
+        return app.failure([105,110,118,97,108,105,100,32,114,101,99,101,105,112,116,10],4);
+    }
+    return app.success(reply);
+}

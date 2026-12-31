@@ -1,0 +1,21 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.history_stage",
+  "source": "../programs/history_stage.mncs",
+  "module": "mncs.fabric.history_stage.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-stdlib/library"
+  ],
+  "environment_keys": [
+    "PATH"
+  ],
+  "required_capabilities": [
+    "binding",
+    "transport",
+    "archive",
+    "service_clock"
+  ]
+}

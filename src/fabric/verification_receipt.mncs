@@ -1,0 +1,31 @@
+mncs 0.19;
+module mncs.fabric.verification_receipt.v1;
+
+use mncs.std.decimal.v1 as decimal;
+use mncs.environment.test_receipts.v1 as receipts;
+
+// Gen-10 receipt/1 has canonical field order and fixed-width digests.
+// Decode only that exact wire form. structured_decode would require a new
+// structured_read grant for this verifier, which only consumes process bytes.
+fn passed(data: [byte; up_to 1024]) -> (result: bool) {
+    // One to twenty decimal digits followed by the PASS terminator.
+    if data.len < 573 || data.len > 592 { return false; }
+    let stop: u64 = data.len -% 19;
+    if data[0..42] != [123,34,99,108,97,115,115,105,102,105,99,97,116,105,111,110,34,58,34,112,97,115,115,101,100,34,44,34,101,118,105,100,101,110,99,101,95,105,100,34,58,34]
+        || data[113..137] != [34,44,34,105,110,118,101,110,116,111,114,121,95,105,100,101,110,116,105,116,121,34,58,34]
+        || data[201..243] != [34,44,34,114,101,115,111,108,117,116,105,111,110,95,99,108,111,115,117,114,101,34,58,123,34,99,108,111,115,117,114,101,95,100,105,103,101,115,116,34,58,34]
+        || data[314..341] != [34,44,34,99,111,109,112,105,108,101,95,99,111,110,102,105,103,117,114,97,116,105,111,110,34,58,34]
+        || data[412..553] != [34,44,34,99,111,109,112,108,101,116,101,34,58,116,114,117,101,44,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,34,109,110,99,115,46,99,111,109,112,105,108,101,114,46,114,101,115,111,108,117,116,105,111,110,45,99,108,111,115,117,114,101,47,49,34,125,44,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,34,109,110,99,115,46,110,97,116,105,118,101,45,116,101,115,116,45,114,101,99,101,105,112,116,47,49,34,44,34,115,101,108,101,99,116,101,100,95,116,101,115,116,95,99,111,117,110,116,34,58]
+        || data[stop..data.len] != [44,34,118,101,114,100,105,99,116,34,58,34,80,65,83,83,34,125,10] || data[553] == 48 { return false; }
+    let count: decimal.DecimalState = decimal.parse_u64(data[553..stop]);
+    if !decimal.accepted(count) { return false; }
+    let closure: receipts.Closure = receipts.Closure {
+        schema_version: [109,110,99,115,46,99,111,109,112,105,108,101,114,46,114,101,115,111,108,117,116,105,111,110,45,99,108,111,115,117,114,101,47,49], complete: true,
+        closure_digest: data[243..314], compile_configuration: data[341..412]
+    };
+    return receipts.accepted(receipts.Receipt {
+        schema_version: [109,110,99,115,46,110,97,116,105,118,101,45,116,101,115,116,45,114,101,99,101,105,112,116,47,49], classification: [112,97,115,115,101,100], verdict: [80,65,83,83],
+        selected_test_count: count.value, evidence_id: data[42..113],
+        inventory_identity: data[137..201], resolution_closure: closure
+    });
+}
