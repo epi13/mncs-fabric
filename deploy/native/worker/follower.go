@@ -128,6 +128,9 @@ func verifyContent(p obj, trust string) {
 		suffix := "\nsource=" + str(p["source_digest"]) + "\nreconnect=" + str(p["reconnect_digest"]) + "\n"
 		check(bytes.HasSuffix(b, []byte(suffix)))
 	}
+	if v, ok := p["display_image"]; ok {
+		check(validID(str(v)) && bytes.Contains(b, []byte("\ndisplay="+str(v)+"\nsource=")))
+	}
 	verifyFile(trust, "mncs-alpine-promotion-v1", str(p["approval"]), bytes.NewReader(b))
 }
 func admission(p, r, o obj, now uint64) bool {
@@ -230,7 +233,7 @@ func tick(args []string) string {
 		followRelease(socket, worker, member, p, j.Source, j.Attempt, j)
 		return j.Event
 	case 4, 5:
-		check(measuredBuild(o, p))
+		check(measuredBuild(o, p) && displayOK(o, p))
 		check(o["boot"] == j.Last["observation"].(obj)["boot"] && o["online"] == true && o["trial"] == false && o["release_id"] == p["release_id"] && o["archive"] == p["archive"] && o["hdmi"] == "enabled")
 		if action == 4 {
 			result := operatorRPC(socket, "worker.release.finish", obj{"worker_id": worker, "membership_id": member, "claim": claim, "boot": o["boot"]})

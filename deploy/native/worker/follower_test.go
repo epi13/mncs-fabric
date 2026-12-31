@@ -174,3 +174,20 @@ func TestMeasuredBuild(t *testing.T) {
 		t.Fatal("legacy")
 	}
 }
+
+func TestDisplayContinuity(t *testing.T) {
+	var c progressClock
+	at := time.Now()
+	if c.advance("a", 10, 2, at) || c.advance("a", 10, 2, at.Add(time.Second)) || !c.advance("a", 10, 3, at.Add(10*time.Second)) || c.advance("a", 10, 3, at.Add(29*time.Second)) || c.advance("b", 10, 4, at.Add(30*time.Second)) || c.advance("b", 11, 5, at.Add(31*time.Second)) {
+		t.Fatal("stale display")
+	}
+	p := obj{"display_image": id([]byte("app"))}
+	m := obj{"schema_version": displaySchema, "image": p["display_image"], "healthy": true}
+	if !displayOK(obj{"display": m}, p) || displayOK(obj{}, p) || displayOK(obj{"display": m}, obj{"display_image": id([]byte("other"))}) {
+		t.Fatal("wrong binding")
+	}
+	m["healthy"] = false
+	if displayOK(obj{"display": m}, p) || mncsStep(21, 1, 1, 1, 1, 1) != 1 || mncsStep(21, 1, 1, 1, 100, 99) != 0 || mncsStep(21, 1, 0, 1, 1, 1) != 0 {
+		t.Fatal("unhealthy")
+	}
+}

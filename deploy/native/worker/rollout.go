@@ -29,6 +29,9 @@ func receivePromotion(raw any, phase uint64) {
 	}
 	cur := generationObservation()
 	sig, ok := p["signature"].(string)
+	if expected := observationText("/etc/mncs-display.sha256"); expected != "" && !displayOK(cur, obj{"display_image": expected}) {
+		return
+	}
 	valid := ok && promotionBound(p, cur) && strings.HasPrefix(sig, "-----BEGIN SSH SIGNATURE-----\n") && strings.HasSuffix(sig, "-----END SSH SIGNATURE-----\n")
 	if mncsStep(14, phase, bit(valid), 1, uint64(len(sig)), bit(cur["trial"] == true)) != 1 {
 		return
@@ -162,7 +165,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 			}
 			check(boot == trial)
 			if phase == 3 {
-				if o["hdmi"] != "enabled" || gen != trialSession {
+				if !displayOK(o, s) || o["hdmi"] != "enabled" || gen != trialSession {
 					stable = time.Time{}
 					trialSession = gen
 					continue
@@ -199,7 +202,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 			return true
 		}
 		check(phase == 5 && boot != trial && gen > trialSession && o["trial"] == false && o["handoff"] == "")
-		if o["hdmi"] != "enabled" {
+		if o["hdmi"] != "enabled" || (o["slot"] == s["target"] && !displayOK(o, s)) {
 			continue
 		}
 		if o["slot"] == start["slot"] {

@@ -47,6 +47,9 @@ func generationObservation() obj {
 		"target": cfg.InstallTarget, "handoff": handed, "hdmi": observationText("/sys/class/drm/card0-HDMI-A-1/enabled")}
 	if cfg.Cycle {
 		reportCycle(ob)
+		if validID(observationText("/etc/mncs-display.sha256")) {
+			ob["display"] = displayObservation(boot)
+		}
 	}
 	if cfg.ReceivePromotion {
 		ob["promotion"] = promotionSchema

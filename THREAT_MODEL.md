@@ -617,3 +617,15 @@ A measured offer binds the declared source and installed helper digest
 to the promotion intent. Missing or unequal measurements stop approval.
 These values are reported by the enrolled worker. They do not prove
 source equivalence against a malicious builder or compromised worker.
+
+### Display observation v1
+
+An opted-in immutable Linux root supplies a fixed display digest. The
+workspace can misreport progress. The agent checks process ancestry,
+the boot receipt and advancing acknowledgements on its own monotonic
+clock. Neither a frame number nor process RSS proves pixel correctness.
+Only numeric counters and the validated image identity cross this
+boundary. No screen contents, user input, new commands or listeners
+are involved. The display user cannot write the trusted expectation.
+The follower checks the signed image requirement before approval and
+again on a separate normal boot. Older releases omit that requirement.
