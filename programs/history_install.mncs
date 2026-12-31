@@ -1,0 +1,50 @@
+mncs 0.19;
+module mncs.fabric.history_install.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.decimal.v1 as decimal;
+use mncs.platform.fs_durable.v1 as fs;
+use mncs.fabric.history_activation.v1 as activation;
+
+// Run only from the independently trusted bootstrap tree. A new private
+// version directory keeps previous installations intact. The only launch
+// point is its atomically published active.json.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability authority capability service_clock capability closure capability fs_root
+    effect structured_read authorized_by authority
+    effect clock_read authorized_by service_clock
+    effect host_read authorized_by closure
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 3 || ctx.environment_count != 0 {
+        return app.failure([101,120,112,101,99,116,101,100,32,110,111,100,101,32,114,111,108,101,32,103,101,110,101,114,97,116,105,111,110,10],2);
+    }
+    if ctx.argv[0].len == 0 || ctx.argv[0].len > 64 || ctx.argv[1].len != 1 || ctx.argv[2].len > 20 {
+        return app.failure([101,120,112,101,99,116,101,100,32,110,111,100,101,32,114,111,108,101,32,103,101,110,101,114,97,116,105,111,110,10],2);
+    }
+    let p: activation.Permit = structured_read([112,101,114,109,105,116,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,105,110,115,116,97,108,108,47,49]);
+    let role: u64 = (ctx.argv[1][0] as u64) -% 48;
+    let generation: decimal.DecimalState = decimal.parse_u64(ctx.argv[2]);
+    let blank: [byte;64] = [0;64];
+    let name: [byte;64] = copy_span(blank,0,ctx.argv[0],0,ctx.argv[0].len);
+    let node: [byte; up_to 64] = name[0..ctx.argv[0].len];
+    let start: u64 = clock_read();
+    if !decimal.accepted(generation) || !activation.current(p,node,role,generation.value,start/1000) {
+        return app.failure([105,110,115,116,97,108,108,97,116,105,111,110,32,114,101,102,117,115,101,100,10],3);
+    }
+    let actual: [byte; up_to 4096] = host_read();
+    if !activation.approved(p,actual,ctx.stdin) { return app.failure([114,101,108,101,97,115,101,32,109,105,115,109,97,116,99,104,10],3); }
+    if fs_list_count() != 0 { return app.failure([111,99,99,117,112,105,101,100,32,115,108,111,116,10],4); }
+    let claim: fs.DurableOpReceipt = fs.fs_durable_create([114,101,115,101,114,118,101,100],p.inventory);
+    let now: u64 = clock_read();
+    if claim.status != 0 || !claim.verified_readback || claim.sync_barriers != 1 || now < start || now/1000 >= p.expires {
+        return app.failure([97,99,116,105,118,97,116,105,111,110,32,119,105,116,104,104,101,108,100,10],4);
+    }
+    let write: fs.DurableOpReceipt = fs.fs_durable_replace_1024([97,99,116,105,118,101,46,106,115,111,110],[112,101,110,100,105,110,103],ctx.stdin);
+    if write.status != 0 || !write.verified_readback || write.sync_barriers != 2 {
+        return app.failure([114,101,99,111,110,99,105,108,101,32,97,99,116,105,118,97,116,105,111,110,10],4);
+    }
+    return app.success([97,99,116,105,118,97,116,101,100,10]);
+}

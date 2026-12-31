@@ -1,0 +1,33 @@
+mncs 0.19;
+module mncs.fabric.history_process.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.fabric.run_app.v1 as job;
+
+fn run(ctx: app.ApplicationContext, args: [[byte; up_to 1024]; up_to 256], deadline: u64) -> (result: app.ApplicationExit)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    let path: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: [109,110,99,115,45,103,101,110,49,48], argv: args, argv_count: args.len, current_dir: ctx.current_dir,
+        environment: [path], environment_count: 1,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: deadline
+    };
+    let observation: proc.ProcessResult = execute(ctx,req);
+    return job.finish(observation);
+}
+
+fn execute(ctx: app.ApplicationContext, req: proc.ProcessRequest) -> (result: proc.ProcessResult)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    if ctx.environment_count == 1 { return process_run(req); }
+    let runtime: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
+    let full: proc.ProcessRequest = proc.ProcessRequest { ..req, environment: [req.environment[0],runtime], environment_count: 2 };
+    return process_run(full);
+}

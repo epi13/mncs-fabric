@@ -1,0 +1,22 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.history_portable",
+  "source": "../programs/history_portable.mncs",
+  "module": "mncs.fabric.history_portable.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-stdlib/library",
+    "../stage/library",
+    "../linked",
+    "../stage/src"
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "binding",
+    "clock_cap",
+    "fs_root",
+    "closure"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.history_receiver",
+  "source": "../programs/history_receiver.mncs",
+  "module": "mncs.fabric.history_receiver.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-stdlib/library"
+  ],
+  "environment_keys": [
+    "PATH",
+    "XDG_RUNTIME_DIR"
+  ],
+  "required_capabilities": [
+    "binding",
+    "service_clock",
+    "fs_root",
+    "compiler",
+    "closure"
+  ]
+}

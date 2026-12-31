@@ -8,6 +8,7 @@ use mncs.std.process.v1 as proc;
 // Neither the descriptor path nor any compiler option comes from guest argv.
 fn profile(args: [[byte; up_to 1024]; up_to 256]) -> (result: u64) {
     if args.len == 0 || args.len > 2 { return 0; }
+    if args.len == 1 && args[0] == [104,105,115,116,111,114,121,51,50] { return 3; }
     if args[0] == [98,97,116,99,104] { return 1; }
     if args[0] == [115,99,114,97,116,99,104] { return 2; }
     return 0;
@@ -22,6 +23,10 @@ fn arguments(args: [[byte; up_to 1024]; up_to 256]) -> (result: [[byte; up_to 10
     let steps: [byte; up_to 1024] = [45,45,115,116,101,112,45,98,117,100,103,101,116];
     let budget: [byte; up_to 1024] = [49,50,56,48,48,48,48,48,48];
     let end: [byte; up_to 1024] = [45,45];
+    if mode == 3 {
+        // history/1 has a single observation capability and a fixed depth.
+        return [run,job,cold,steps,budget,[45,45,103,114,97,110,116,45,116,105,109,101],[99,108,111,99,107,95,99,97,112],end,[51,50]];
+    }
     if mode == 1 {
         if args.len == 1 { return [run,job,cold,steps,budget,end]; }
         return [run,job,cold,steps,budget,end,args[1]];

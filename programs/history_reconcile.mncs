@@ -1,0 +1,40 @@
+mncs 0.19;
+module mncs.fabric.history_reconcile_app.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.sha256.v1 as sha;
+use mncs.platform.fs_durable.v1 as fs;
+use mncs.fabric.history_exchange.v1 as link;
+use mncs.fabric.history_journal.v1 as journal;
+use mncs.fabric.history_reconcile.v1 as review;
+
+// Offline archive only. No transport, execution, replacement or retry grant.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability authority capability service_clock capability closure capability fs_root
+    effect structured_read authorized_by authority
+    effect clock_read authorized_by service_clock
+    effect host_read authorized_by closure
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 0 || ctx.environment_count != 0 || fs_list_count() != 3 {
+        return app.failure([101,120,112,101,99,116,101,100,32,105,115,111,108,97,116,101,100,32,112,101,110,100,105,110,103,32,97,114,99,104,105,118,101,10],2);
+    }
+    let g: link.Admission = structured_read([98,105,110,100,105,110,103,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,98,105,110,100,105,110,103,47,49]);
+    let o: review.Observation = structured_read([111,98,115,101,114,118,97,116,105,111,110,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,111,98,115,101,114,118,97,116,105,111,110,47,49]);
+    let inputs: [byte; up_to 4096] = host_read();
+    let digest: [byte;32] = sha.digest_standard(ctx.stdin);
+    if !review.eligible(g,ctx.stdin,o,inputs,clock_read()/1000)
+        || fs.fs_find_entry([98,105,110,100,105,110,103,46,106,115,111,110]) >= 1024 || fs.fs_find_entry([114,101,113,117,101,115,116,46,98,105,110]) >= 1024
+        || !journal.verified([114,101,115,101,114,118,101,100],digest) {
+        return app.failure([117,110,114,101,115,111,108,118,101,100,10],3);
+    }
+    let blank: [byte;64] = [0;64];
+    let marker: [byte;64] = copy_span(copy_span(blank,0,digest,0,32),32,inputs,128,32);
+    let receipt: fs.DurableOpReceipt = fs.fs_durable_create([101,120,112,105,114,101,100,45,117,110,99,108,97,105,109,101,100],marker);
+    if receipt.status != 0 || receipt.sync_barriers != 1 || !receipt.verified_readback || fs_list_count() != 4 {
+        return app.failure([105,110,115,112,101,99,116,32,97,114,99,104,105,118,101,10],4);
+    }
+    return app.success([101,120,112,105,114,101,100,45,117,110,99,108,97,105,109,101,100,10]);
+}

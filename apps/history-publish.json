@@ -1,0 +1,19 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.history_publish",
+  "source": "../programs/history_publish.mncs",
+  "module": "mncs.fabric.history_publish.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-stdlib/library"
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "authority",
+    "service_clock",
+    "closure",
+    "fs_root"
+  ]
+}

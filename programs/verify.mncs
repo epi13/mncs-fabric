@@ -7,6 +7,7 @@ module mncs.fabric.verify.v1;
 use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
 use mncs.environment.platform_checkout.v1 as platform;
+use mncs.fabric.verification_receipt.v1 as receipt;
 
 fn request(ctx: app.ApplicationContext, program: [byte; up_to 1024],
            args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessRequest) {
@@ -77,7 +78,7 @@ fn run(ctx: app.ApplicationContext, source: [byte; up_to 1024], lib: [byte; up_t
         flag, [46,46,47,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,47,115,114,99], flag, [46,46,47,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,47,110,97,116,105,118,101],
         flag, [46,46,47,109,110,99,115,45,102,111,114,103,101,47,115,114,99], flag, [46,46,47,109,110,99,115,45,118,109,47,115,114,99],
         flag, [46,46,47,109,110,99,115,45,115,116,100,108,105,98,47,108,105,98,114,97,114,121], flag, [46,46,47,109,110,99,115,45,116,101,115,116,47,110,97,116,105,118,101],
-        [45,45,115,116,101,112,45,98,117,100,103,101,116], [50,48,48,48,48,48,48,48], [45,45,110,111,45,101,108,97,98,111,114,97,116,105,111,110,45,99,97,99,104,101], [45,45,102,111,114,109,97,116], [116,101,120,116]
+        [45,45,115,116,101,112,45,98,117,100,103,101,116], [50,48,48,48,48,48,48,48], [45,45,110,111,45,101,108,97,98,111,114,97,116,105,111,110,45,99,97,99,104,101], [45,45,102,111,114,109,97,116], [114,101,99,101,105,112,116]
     ]));
 }
 
@@ -128,7 +129,9 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     if before.len == 0 { return app.failure([80,108,97,116,102,111,114,109,32,114,101,118,105,115,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101], 3); }
     iterate i over sources carrying report: [byte; up_to 1024] = [] {
         let r: proc.ProcessResult = run(ctx, sources[i], lib);
-        if !complete(r) || !platform.test_passed(r.stdout) {
+        // The text inventory grows with each case. Accept only a complete
+        // bounded compiler receipt, never a truncated PASS prefix.
+        if !complete(r) || !receipt.passed(r.stdout) {
             return app.ApplicationExit { stdout: r.stdout, stderr: sources[i], exit_code: 4 };
         }
         next report = platform.join(report, platform.join(sources[i], [10]));

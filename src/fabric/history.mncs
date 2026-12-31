@@ -1,0 +1,137 @@
+mncs 0.19;
+module mncs.fabric.history.v1;
+
+use mncs.fabric.agent.v1 as agent;
+use mncs.fabric.foreground.v1 as pin;
+use mncs.fabric.foreground_wire.v1 as wire;
+use mncs.fabric.run_app.v1 as job;
+
+// V1. The host supplies enrollment and verified ledger observations.
+// The immutable job covers the exact target, inventory, toolchain, profile,
+// empty stdin, request, authorization, lease and deadline.
+record Target {
+    node: [byte; up_to 64], binding: pin.Binding, issued: u64
+}
+record Peer {
+    node: [byte; up_to 64], authenticated: bool, current: bool, ready: bool,
+    history_v1: bool, compiler: [byte;32], provider: [byte;32]
+}
+
+fn valid(t: Target) -> (result: bool) {
+    let b: pin.Binding = t.binding;
+    let zero: [byte;32] = [0;32];
+    return t.node.len > 0 && t.issued > 0 && b.expires > t.issued
+        && b.expires -% t.issued <= 1200 && b.lease > 0
+        && b.job != zero && b.inventory != zero && b.compiler != zero && b.provider != zero
+        && b.files > 0 && b.files <= 64 && b.bytes >= b.files && b.bytes <= 1048576;
+}
+
+// A ledger lookup after expiration requires the same authorized job.
+// No replay or reconnect can cause a second send.
+fn route(t: Target, p: Peer, now: u64, phase: u64) -> (result: u64) {
+    if !valid(t) || !p.authenticated || p.node != t.node { return 0; }
+    if phase == 1 { return 3; }
+    if phase == 2 { return 2; }
+    let b: pin.Binding = t.binding;
+    if phase != 0 || !p.current || !p.ready || !p.history_v1 || now < t.issued || now >= b.expires
+        || p.compiler != b.compiler || p.provider != b.provider { return 0; }
+    return select(agent.step(2,1,9,1,1,1024) == 9,1,0);
+}
+
+// Reconstruct the full payload at each endpoint from trusted state.
+// The digest of the job includes the authenticated target name.
+fn request(t: Target, p: Peer, now: u64, phase: u64) -> (result: [byte; up_to 1024]) {
+    if route(t,p,now,phase) != 1 { return []; }
+    let b: pin.Binding = t.binding;
+    let prefix: [byte;8] = [77,78,67,83,1,9,1,0];
+    let zero: [byte;1024] = [0;1024];
+    let start: [byte;1024] = copy_span(copy_span(zero,0,prefix,0,8),8,b.job,0,32);
+    let times: [byte;1024] = wire.put64(wire.put64(start,40,b.lease),48,b.expires);
+    let inv: [byte;1024] = copy_span(times,56,b.inventory,0,32);
+    let pins: [byte;1024] = copy_span(copy_span(inv,88,b.compiler,0,32),120,b.provider,0,32);
+    let size: [byte;1024] = wire.put64(wire.put64(pins,152,b.files),160,b.bytes);
+    let body: [byte;1024] = copy_span(wire.put64(size,168,t.issued),176,t.node,0,t.node.len);
+    return body[0..176+t.node.len];
+}
+
+fn worker(packet: [byte; up_to 1024], t: Target, p: Peer, now: u64,
+          staged: pin.Staged, reserved: [byte;32], won: bool) -> (result: [[byte; up_to 1024]; up_to 256]) {
+    let b: pin.Binding = t.binding;
+    if packet.len == 0 || packet != request(t,p,now,0) || !won || reserved != b.job
+        || !staged.verified || staged.inventory != b.inventory || staged.files != b.files
+        || staged.bytes != b.bytes || agent.step(6,0,1,1,b.expires -% now,1024) != 1 { return []; }
+    return job.arguments([[104,105,115,116,111,114,121,51,50]]);
+}
+
+record Receipt {
+    node: [byte; up_to 64], job: [byte;32], inventory: [byte;32], compiler: [byte;32],
+    provider: [byte;32], lease: u64, completed: u64, authenticated: bool, committed: bool,
+    exited: bool, code: u64, timeout: bool, truncated: bool, fallback: bool,
+    stdout: [byte; up_to 1024], stderr: [byte; up_to 1024]
+}
+
+// Only an execution observation. Outcome checking belongs to the consumer.
+fn returned(t: Target, r: Receipt) -> (result: bool) {
+    let b: pin.Binding = t.binding;
+    return valid(t) && r.authenticated && r.committed && r.node == t.node && r.job == b.job
+        && r.lease == b.lease && r.inventory == b.inventory && r.compiler == b.compiler
+        && r.provider == b.provider && r.completed >= t.issued && r.completed <= b.expires
+        && r.exited && r.code == 0 && !r.timeout && !r.truncated && !r.fallback
+        && r.stdout.len > 0 && r.stderr.len == 0;
+}
+
+record Reservation {
+    target: Target, peer: Peer, staged: pin.Staged, reserved: [byte;32], won: bool
+}
+
+// Target timestamps use whole epoch seconds. Compare before converting
+// and cap at the existing five-minute process limit. Zero refuses launch.
+fn remaining(t: Target, now_ms: u64) -> (result: u64) {
+    if !valid(t) || t.binding.expires > 18446744073709551 || now_ms / 1000 < t.issued { return 0; }
+    let end: u64 = t.binding.expires *% 1000;
+    if now_ms >= end { return 0; }
+    let left: u64 = end -% now_ms;
+    return select(left > 300000,300000,left);
+}
+
+// This executable admits only the reviewed history32-v1 closure.
+fn replay(packet: [byte; up_to 1024], r: Reservation, now_ms: u64) -> (result: [[byte; up_to 1024]; up_to 256]) {
+    let b: pin.Binding = r.target.binding;
+    if b.files != 12 || b.bytes != 62613 || b.inventory != [1,227,194,208,219,112,146,122,82,124,53,146,19,213,221,15,180,161,245,169,9,109,240,52,41,7,136,238,109,118,77,223]
+        || r.staged.fresh_scratch || remaining(r.target,now_ms) == 0 { return []; }
+    return worker(packet,r.target,r.peer,now_ms / 1000,r.staged,r.reserved,r.won);
+}
+
+// Gen-10 supplies the SHA-256 of each fixed relative input, then the
+// actual compiler executable and installed receiver source. Verify all
+// fourteen digests before reserving. Never trust names from a packet.
+fn pinned(actual: [byte; up_to 4096], target: Target) -> (result: bool) {
+    let expected: [byte;384] = [
+        // ./apps/job.json
+        16,181,91,221,112,248,97,101,152,246,158,231,236,191,147,192,71,202,89,145,68,27,90,206,195,153,195,87,226,220,31,252,
+        // ./library/core/bytes.mncs
+        2,168,124,159,231,200,197,248,238,233,225,119,197,9,11,213,118,20,173,106,5,184,74,51,158,186,181,185,15,97,243,55,
+        // ./library/std/application.mncs
+        86,105,246,126,146,30,113,192,245,71,66,50,95,6,253,223,227,177,22,146,193,254,61,39,238,81,95,138,63,211,12,126,
+        // ./library/std/byte_writer.mncs
+        42,122,172,211,138,67,17,118,122,34,201,60,181,80,155,65,83,107,175,83,183,235,124,123,156,185,151,211,189,35,236,21,
+        // ./library/std/checked_arith.mncs
+        232,35,46,53,155,207,121,97,120,15,25,168,44,81,200,140,21,251,31,130,200,55,203,204,101,25,228,84,57,254,220,128,
+        // ./library/std/clock.mncs
+        248,238,139,251,155,94,223,165,240,47,57,66,223,173,37,151,202,140,35,132,190,141,193,231,175,239,77,223,11,82,55,238,
+        // ./library/std/decimal.mncs
+        81,130,56,211,114,34,186,182,27,18,65,236,114,126,94,167,188,121,161,161,179,176,112,128,39,248,104,86,17,205,255,74,
+        // ./library/std/encoding.mncs
+        134,195,202,183,119,8,184,125,194,208,31,244,132,65,110,191,129,94,246,192,195,176,119,111,222,153,116,95,59,142,185,197,
+        // ./library/std/json_emit.mncs
+        1,67,73,191,71,38,37,165,3,134,120,77,228,58,38,151,162,133,174,206,60,15,158,140,23,96,15,222,241,113,126,111,
+        // ./library/std/sha256.mncs
+        234,202,79,188,81,84,109,187,107,216,0,31,191,210,112,197,74,29,179,14,191,124,185,245,34,52,191,171,10,40,170,67,
+        // ./programs/replay_bench.mncs
+        238,135,80,230,45,52,227,125,12,114,80,31,57,8,103,212,212,120,33,98,18,215,6,85,253,123,35,105,217,184,255,17,
+        // ./src/environment/workload.mncs
+        63,49,128,124,162,129,179,39,37,66,88,247,119,240,17,36,102,53,94,56,250,25,248,163,24,140,154,168,225,21,102,193
+    ];
+    return actual.len == 448 && actual[0..384] == expected
+        && actual[384..416] == target.binding.compiler && actual[416..448] == target.binding.provider;
+}

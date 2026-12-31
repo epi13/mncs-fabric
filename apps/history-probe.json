@@ -1,0 +1,18 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.fabric.history_probe",
+  "source": "../programs/history_probe.mncs",
+  "module": "mncs.fabric.history_probe.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../../mncs-stdlib/library"
+  ],
+  "environment_keys": [
+    "PATH",
+    "XDG_RUNTIME_DIR"
+  ],
+  "required_capabilities": [
+    "probe"
+  ]
+}

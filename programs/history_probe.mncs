@@ -1,0 +1,30 @@
+mncs 0.19;
+module mncs.fabric.history_probe.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+
+// Check the actual application process effect before accepting a bundle.
+// The CLI process command can use a different provider. No user argv,
+// workload, reservation or input reaches this check.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability probe
+    effect process_run authorized_by probe
+{
+    if ctx.stdin.len != 0 || ctx.argv_count != 0 || ctx.environment_count != 2 {
+        return app.failure([105,110,118,97,108,105,100,32,112,114,111,98,101,32,99,111,110,116,101,120,116,10],2);
+    }
+    let p: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let x: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: [47,98,105,110,47,116,114,117,101], argv: [], argv_count: 0, current_dir: ctx.current_dir,
+        environment: [p,x], environment_count: 2,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 64, stderr_limit: 512, deadline_ms: 5000
+    };
+    let r: proc.ProcessResult = process_run(req);
+    if !r.has_exit_code || !r.success || r.exit_code != 0 || r.timed_out || r.stdout_truncated || r.stderr_truncated
+        || r.stdout.len != 0 || r.stderr.len != 0 { return app.failure([112,114,111,99,101,115,115,32,117,110,118,101,114,105,102,105,101,100,10],3); }
+    return app.success([112,114,111,99,101,115,115,32,118,101,114,105,102,105,101,100,10]);
+}

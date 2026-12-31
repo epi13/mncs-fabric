@@ -1,0 +1,30 @@
+mncs 0.19;
+module mncs.fabric.history_reconcile.v1;
+
+use mncs.fabric.history_exchange.v1 as link;
+use mncs.fabric.history.v1 as hist;
+use mncs.std.sha256.v1 as sha;
+
+// The owner supplies an independent, post-expiry observation through
+// a protected grant. No field here is accepted over the job channel.
+record Observation {
+    node: [byte; up_to 64], job: [byte;32], worker_binding: [byte;32],
+    transcript: [byte;32], observed: u64, authenticated: bool,
+    archived: bool, retired: bool, readable: bool, entries: u64
+}
+
+// The ordered closure binds the controller binding, the independently
+// decoded copy, archived packet, worker transcript and owner observation.
+fn eligible(g: link.Admission, packet: [byte; up_to 1024], o: Observation,
+    inputs: [byte; up_to 4096], now: u64) -> (result: bool) {
+    let t: hist.Target = g.target;
+    let zero: [byte;32] = [0;32];
+    if inputs.len != 160 || t.issued > 18446744073709551 { return false; }
+    return o.authenticated && o.readable && o.archived && o.retired
+        && o.entries == 0 && o.observed >= t.binding.expires && o.observed <= now
+        && link.bound(g,packet,t.issued * 1000)
+        && o.job == g.authorized_job && o.node == t.node
+        && o.worker_binding != zero && inputs[0..32] == o.worker_binding
+        && inputs[32..64] == o.worker_binding && inputs[64..96] == sha.digest_standard(packet)
+        && o.transcript != zero && inputs[96..128] == o.transcript && inputs[128..160] != zero;
+}

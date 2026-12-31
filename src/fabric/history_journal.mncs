@@ -1,0 +1,73 @@
+mncs 0.19;
+module mncs.fabric.history_journal.v1;
+
+use mncs.platform.fs_durable.v1 as fs;
+use mncs.std.sha256.v1 as sha;
+use mncs.fabric.history_exchange.v1 as link;
+
+// Private, persistent directory for exactly one role and job. There is
+// no erase or retry path. Only the exclusive creator may perform an effect.
+record Decision { won: bool, cached: [byte; up_to 1024] }
+
+fn verified(key: [byte; up_to 64], digest: [byte;32]) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let i: u64 = fs.fs_find_entry(key);
+    return i < 1024 && fs_entry_kind_at(i) == 0 && fs_entry_size_at(i) == 32
+        && fs_sync_at(i) == 1 && fs.fs_read_regular_64(key) == digest;
+}
+
+fn recovered(data: [byte; up_to 1024]) -> (result: Decision)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if verified([115,101,97,108],sha.digest_standard(data)) { return Decision { won: false, cached: data }; }
+    return Decision { won: false, cached: [] };
+}
+
+fn reserve(packet: [byte; up_to 1024]) -> (result: Decision)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let unknown: Decision = Decision { won: false, cached: [] };
+    let key: [byte; up_to 64] = [114,101,115,101,114,118,101,100];
+    let digest: [byte;32] = sha.digest_standard(packet);
+    if fs_list_count() == 0 {
+        let created: fs.DurableOpReceipt = fs.fs_durable_create(key,digest);
+        return Decision { won: created.status == 0 && created.verified_readback && created.sync_barriers == 1, cached: [] };
+    }
+    if fs_list_count() != 3 || !verified(key,digest) { return unknown; }
+    let idx: u64 = fs.fs_find_entry([99,111,109,112,108,101,116,101]);
+    if idx >= 1024 || fs_entry_kind_at(idx) != 0 { return unknown; }
+    let size: u64 = fs_entry_size_at(idx);
+    if size < 49 || size > 112 || fs_sync_at(idx) != 1 { return unknown; }
+    let n: u64 = select(size > 64,64,size);
+    let first: [byte; up_to 64] = fs_read_bytes_at(idx,0,n);
+    if first.len != n { return unknown; }
+    if size <= 64 { return recovered(first); }
+    let second: [byte; up_to 64] = fs_read_bytes_at(idx,64,size -% 64);
+    if second.len != size -% 64 { return unknown; }
+    let zero: [byte;1024] = [0;1024];
+    let full: [byte;1024] = copy_span(copy_span(zero,0,first,0,n),64,second,0,second.len);
+    return recovered(full[0..size]);
+}
+
+fn commit(data: [byte; up_to 1024]) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if fs_list_count() != 1 || link.completed(data) == 0 { return false; }
+    let published: fs.DurableOpReceipt = fs.fs_durable_replace_1024([99,111,109,112,108,101,116,101],[112,101,110,100,105,110,103],data);
+    if published.status != 0 || published.sync_barriers != 2 || !published.verified_readback { return false; }
+    let seal: fs.DurableOpReceipt = fs.fs_durable_create([115,101,97,108],sha.digest_standard(data));
+    return seal.status == 0 && seal.sync_barriers == 1 && seal.verified_readback;
+}

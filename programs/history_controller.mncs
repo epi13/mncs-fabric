@@ -1,0 +1,73 @@
+mncs 0.19;
+module mncs.fabric.history_controller.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.fabric.history.v1 as hist;
+use mncs.fabric.history_exchange.v1 as link;
+use mncs.fabric.history_journal.v1 as journal;
+use mncs.fabric.service.v1 as service;
+
+// One invocation per authenticated stream. Only a private role-specific
+// grant can select a target or stage, and only a fresh claim can launch.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability binding capability service_clock capability fs_root capability transport
+    effect structured_read authorized_by binding
+    effect clock_read authorized_by service_clock
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+    effect process_run authorized_by transport
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count > 1 || ctx.environment_count != 2
+        || ctx.environment[0].key != [80,65,84,72] || ctx.environment[1].key != [88,68,71,95,82,85,78,84,73,77,69,95,68,73,82] {
+        return app.failure([105,110,118,97,108,105,100,32,115,101,114,118,105,99,101,32,99,111,110,116,101,120,116,10],2);
+    }
+    if ctx.argv_count == 1 {
+        if ctx.argv[0] != [114,101,118,101,114,115,101] && ctx.argv[0] != [102,105,120,101,100,45,102,114,97,109,101] { return app.failure([117,110,107,110,111,119,110,32,102,114,97,109,105,110,103,10],2); }
+    }
+    let grant: link.Admission = structured_read([98,105,110,100,105,110,103,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,98,105,110,100,105,110,103,47,49]);
+    let t: hist.Target = grant.target;
+    let start: u64 = clock_read();
+    if !link.bound(grant,ctx.stdin,start) { return app.failure([117,110,98,111,117,110,100,32,114,101,113,117,101,115,116,10],3); }
+    let next_hop: link.Endpoint = structured_read([101,110,100,112,111,105,110,116,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,101,110,100,112,111,105,110,116,47,49]);
+    let reverse_mode: bool = reverse_requested(ctx);
+    let source: [u64;4] = source_address(reverse_mode);
+    if (reverse_mode && link.listen(next_hop,source,false).len == 0) || link.endpoint(next_hop,false).len == 0 || service.transition(5,4,9,1,0,t.binding.expires -% (start/1000)) != 5 {
+        return app.failure([105,110,101,108,105,103,105,98,108,101,32,100,105,115,112,97,116,99,104,10],3);
+    }
+    let decision: journal.Decision = journal.reserve(ctx.stdin);
+    let now: u64 = clock_read();
+    if !decision.won {
+        if now >= start && link.matches(decision.cached,ctx.stdin,t,now/1000) { return app.success(decision.cached); }
+        return app.failure([111,117,116,99,111,109,101,32,117,110,107,110,111,119,110,44,32,114,101,99,111,110,99,105,108,101,10],4);
+    }
+    let limit: u64 = hist.remaining(t,now);
+    if now < start || limit == 0 { return app.failure([101,120,112,105,114,101,100,10],4); }
+    let data: [byte; up_to 1024] = exchange(ctx,next_hop,source,limit,reverse_mode);
+    let end: u64 = clock_read();
+    if end < now || end -% now >= limit || !link.matches(data,ctx.stdin,t,end/1000) || service.transition(4,5,5,1,0,0) != 6 {
+        return app.failure([105,110,99,111,109,112,108,101,116,101,32,111,98,115,101,114,118,97,116,105,111,110,10],4);
+    }
+    if !journal.commit(data) { return app.failure([99,111,109,109,105,116,32,117,110,99,101,114,116,97,105,110,10],4); }
+    return app.success(data);
+}
+
+fn reverse_requested(ctx: app.ApplicationContext) -> (result: bool) {
+    if ctx.argv_count != 1 { return false; }
+    return ctx.argv[0] == [114,101,118,101,114,115,101];
+}
+
+fn source_address(reverse_mode: bool) -> (result: [u64;4])
+    capability binding effect structured_read authorized_by binding
+{
+    if !reverse_mode { return [0;4]; }
+    let source: link.Endpoint = structured_read([115,111,117,114,99,101,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,101,110,100,112,111,105,110,116,47,49]);
+    return source.address;
+}
+
+fn exchange(ctx: app.ApplicationContext, e: link.Endpoint, source: [u64;4], limit: u64, reverse_mode: bool) -> (result: [byte; up_to 1024])
+    capability transport effect process_run authorized_by transport
+{
+    if reverse_mode { return link.reverse(ctx,e,source,ctx.stdin,limit); }
+    return link.transmit(ctx,e,false,ctx.stdin,limit,ctx.argv_count == 1);
+}
