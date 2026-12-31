@@ -24,8 +24,8 @@ type progress struct {
 	Selector                      bool
 }
 
-func syncState() {
-	f, e := os.Open(".")
+func syncDirectory(path string) {
+	f, e := os.Open(path)
 	must(e)
 	defer f.Close()
 	must(f.Sync())
@@ -42,7 +42,7 @@ func (j *progress) checkpoint(event string, r obj) {
 	}
 	j.Event, j.Last = event, r
 	writeReleaseFile(".", "pending.json", encode(j))
-	syncState()
+	syncDirectory(".")
 }
 func pending() *progress {
 	b, e := os.ReadFile("pending.json")
@@ -225,7 +225,7 @@ func tick(args []string) string {
 			check(num(result["released"]) == 1)
 		}
 		must(os.Rename("pending.json", done))
-		syncState()
+		syncDirectory(".")
 		recordBoot("completed", r)
 		return "completed"
 	}
@@ -253,4 +253,33 @@ func followChannel(args []string) {
 		}
 		time.Sleep(20 * time.Second)
 	}
+}
+
+// Publish only a complete, already signed directory. Neither the producer
+// key nor a new path supplied in the document is needed by this command.
+func publishOffer(args []string) {
+	check(len(args) == 7)
+	worker, member, source, dir, channel, trust := args[1], args[2], args[3], args[4], args[5], args[6]
+	check(validID(source) && filepath.IsAbs(dir) && filepath.IsAbs(channel) && filepath.IsAbs(trust))
+	p, claim := offer(dir, trust, worker, member, source)
+	check(num(p["closes"]) > uint64(time.Now().Unix()))
+	verifyContent(p, trust)
+	expected := map[string]bool{"offer.json": true, "offer.json.sig": true, "release.gz": true, "release.gz.sig": true, "intent": true, "intent.sig": true}
+	entries, e := os.ReadDir(dir)
+	must(e)
+	check(len(entries) == len(expected))
+	for _, item := range entries {
+		check(expected[item.Name()])
+		f, e := os.Open(filepath.Join(dir, item.Name()))
+		must(e)
+		must(f.Sync())
+		must(f.Close())
+	}
+	dest := filepath.Join(channel, raw(source))
+	_, e = os.Lstat(dest)
+	check(os.IsNotExist(e))
+	syncDirectory(dir)
+	must(os.Rename(dir, dest))
+	syncDirectory(channel)
+	fmt.Println(string(encode(obj{"published": claim, "source": source, "release": p["release_id"], "opens": p["opens"], "closes": p["closes"]})))
 }

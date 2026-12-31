@@ -482,3 +482,27 @@ become done-<source>.json. Keep published files immutable through finish.
 A rollback, deadline or missing evidence requires review. Stop the unit
 before manual reconciliation. A closed window prevents new starts and
 does not interrupt an admitted transition.
+
+Publish an already signed directory with the native operator binary.
+
+```
+worker.release.publish WORKER MEMBER SOURCE_ID STAGING CHANNEL TRUST
+```
+
+Use absolute paths and the full sha256: source ID. Supply just the six
+files described above. The publisher verifies all three signatures and
+their bindings, rejects expired windows and occupied destinations, and
+renames the staging directory into the channel. Keep staging on the same
+filesystem. Keep signer material outside both directories.
+
+Install the operator binary as ~/.local/share/mncs-fabric/release-follower
+and the supplied mncs-release-follow@.service in ~/.config/systemd/user.
+Create ~/.local/state/mncs-fabric/follow-WORKER with mode 0700 and
+~/.config/mncs-fabric/follower-WORKER.env with mode 0600. Set MEMBER
+to the pinned enrollment decision, CHANNEL to the absolute directory
+and TRUST to the absolute allowed-signers file. Enable the instance with
+systemctl --user enable --now mncs-release-follow@WORKER.service.
+Check user service persistence across logout on the controller host.
+Only one instance should manage a given enrollment. Keep the controller
+and follower updated together. A controller without claim support will
+refuse admission.

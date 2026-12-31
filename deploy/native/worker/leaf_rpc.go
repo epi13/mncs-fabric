@@ -14,6 +14,10 @@ import (
 )
 
 func leafRPC(args []string) {
+	if args[0] == "worker.release.publish" {
+		publishOffer(args)
+		return
+	}
 	if args[0] == "worker.release.follow" {
 		followChannel(args)
 		return

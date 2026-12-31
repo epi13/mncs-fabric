@@ -107,3 +107,42 @@ func TestMaintenanceActor(t *testing.T) {
 		t.Fatal("duplicate")
 	}
 }
+
+func TestSignedPublication(t *testing.T) {
+	if _, e := os.Stat("/usr/bin/ssh-keygen"); e != nil {
+		t.Skip("requires ssh-keygen")
+	}
+	dir := t.TempDir()
+	key := filepath.Join(dir, "test")
+	run := func(args ...string) {
+		t.Helper()
+		if b, e := exec.Command("/usr/bin/ssh-keygen", args...).CombinedOutput(); e != nil {
+			t.Fatalf("%v %s", e, b)
+		}
+	}
+	run("-q", "-t", "ed25519", "-N", "", "-f", key)
+	trust := filepath.Join(dir, "trust")
+	must(os.WriteFile(trust, append([]byte("mncs-release-producer "), read(key+".pub")...), 0600))
+	stage := filepath.Join(dir, "incoming")
+	must(os.Mkdir(stage, 0700))
+	sign := func(name, ns string, b []byte) {
+		path := filepath.Join(stage, name)
+		must(os.WriteFile(path, b, 0600))
+		run("-Y", "sign", "-f", key, "-n", ns, path)
+	}
+	sign("release.gz", "mncs-alpine-A-to-B", []byte("archive"))
+	sign("intent", "mncs-alpine-promotion-v1", []byte("intent"))
+	src := id([]byte("start"))
+	p := obj{"schema_version": feedSchema, "worker": "guest", "membership_id": "test", "start": "A", "fallback": "C", "target": "B", "source_id": src, "release_id": id([]byte("intent")), "archive": id([]byte("archive")), "signature_digest": id(read(filepath.Join(stage, "release.gz.sig"))), "approval_digest": id(read(filepath.Join(stage, "intent.sig"))), "opens": 1, "closes": time.Now().Unix() + 3600}
+	sign("offer.json", "mncs-fabric-follow-v1", encode(p))
+	args := []string{"worker.release.publish", "guest", "test", src, stage, dir, trust}
+	reject(t, func() { offer(stage, trust, "guest", "another", src) })
+	reject(t, func() { offer(stage, trust, "guest", "test", id([]byte("other"))) })
+	must(os.WriteFile(filepath.Join(stage, "release.gz"), []byte("bad"), 0600))
+	reject(t, func() { publishOffer(args) })
+	must(os.WriteFile(filepath.Join(stage, "release.gz"), []byte("archive"), 0600))
+	publishOffer(args)
+	dest := filepath.Join(dir, raw(src))
+	must(os.WriteFile(filepath.Join(dest, "offer.json"), append(encode(p), 10), 0600))
+	reject(t, func() { offer(dest, trust, "guest", "test", src) })
+}
