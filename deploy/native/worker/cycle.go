@@ -60,14 +60,14 @@ func cyclePlan(plan obj, steps []any) bool {
 	return true
 }
 func connectedGeneration(o obj, step obj, source bool) bool {
+	online := bit(o["online"] == true)
 	if step["release_id"] == nil {
-		return true
-	}
-	if o["online"] != true {
-		return false
+		return mncsStep(20, 0, online, 1, 0, 0) == 1
 	}
 	if source {
-		return o["release_id"] == step["source_id"] && o["fallback"] != step["target"]
+		return mncsStep(20, 1, online, 1, bit(o["release_id"] == step["source_id"]),
+			bit(o["fallback"] == step["target"])) == 1
 	}
-	return o["release_id"] == step["release_id"] && measuredBuild(o, step)
+	return mncsStep(20, 2, online, 1, bit(o["release_id"] == step["release_id"]),
+		bit(measuredBuild(o, step))) == 1
 }

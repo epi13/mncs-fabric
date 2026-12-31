@@ -342,3 +342,18 @@ test archive_closure_requires_post_expiry_custody() -> (result: TestResult) {
         && !review.eligible(g,packet,review.Observation { ..o, node: [98] },a,501);
     return from_assertion(equals_bool(true,ok,80551));
 }
+
+test build_measurement_pair() -> (result: TestResult) {
+    let ok: bool = agent.step(19,0,0,1,0,0) == 1 && agent.step(19,1,1,1,1,1) == 1
+        && agent.step(19,0,1,1,0,1) == 0 && agent.step(19,1,0,1,1,0) == 0
+        && agent.step(19,1,1,1,0,1) == 0 && agent.step(19,1,1,1,1,0) == 0;
+    return from_assertion(equals_bool(true,ok,80552));
+}
+
+test acknowledged_generation() -> (result: TestResult) {
+    let ok: bool = agent.step(20,0,0,1,0,0) == 1 && agent.step(20,1,1,1,1,0) == 1
+        && agent.step(20,1,1,1,1,1) == 0 && agent.step(20,2,1,1,1,1) == 1
+        && agent.step(20,2,0,1,1,1) == 0 && agent.step(20,2,1,1,0,1) == 0
+        && agent.step(20,2,1,1,1,0) == 0 && agent.step(20,3,1,1,1,1) == 0;
+    return from_assertion(equals_bool(true,ok,80553));
+}

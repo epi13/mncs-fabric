@@ -99,12 +99,11 @@ func offer(dir, trust, worker, member, source string) (obj, string) {
 	return p, id(data)
 }
 func measuredBuild(o, p obj) bool {
-	if p["source_digest"] == nil && p["reconnect_digest"] == nil {
-		return true
-	}
 	src, ok := p["source_digest"].(string)
 	helper, ok2 := p["reconnect_digest"].(string)
-	return ok && ok2 && validID(src) && validID(helper) && o["source_digest"] == src && o["reconnect_digest"] == helper
+	return mncsStep(19, bit(p["source_digest"] != nil), bit(p["reconnect_digest"] != nil), 1,
+		bit(ok && validID(src) && o["source_digest"] == src),
+		bit(ok2 && validID(helper) && o["reconnect_digest"] == helper)) == 1
 }
 func verifyContent(p obj, trust string) {
 	for _, key := range []string{"signature", "approval"} {

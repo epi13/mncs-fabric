@@ -5,6 +5,23 @@ module mncs.fabric.agent.v1;
 // Zero always refuses. All byte counts are measured after decoding.
 fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) -> (result: u64) {
     if valid != 1 { return 0; }
+    // Build measurements. Phase and kind indicate declared source and
+    // helper digests. Legacy offers omit both. Otherwise both must match.
+    if event == 19 {
+        if phase == 0 && kind == 0 { return 1; }
+        if phase == 1 && kind == 1 && amount == 1 && limit == 1 { return 1; }
+        return 0;
+    }
+    // Connected generation. Phase 0 is a legacy rollout, 1 the source,
+    // 2 the incoming release. Require an acknowledged matching incarnation
+    // and either a protected fallback or matching build measurements.
+    if event == 20 {
+        if phase == 0 { return 1; }
+        if kind != 1 || amount != 1 { return 0; }
+        if phase == 1 && limit == 0 { return 1; }
+        if phase == 2 && limit == 1 { return 1; }
+        return 0;
+    }
     // Framing and envelope lifetime. Only authenticated peer observations
     // are supplied by the transport. No authority is read from payload flags.
     if event == 1 {

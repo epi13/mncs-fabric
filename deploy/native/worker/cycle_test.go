@@ -33,3 +33,21 @@ func TestSlotProtectionAndDistinctIncarnations(t *testing.T) {
 		t.Fatal("session without an ack")
 	}
 }
+
+func TestConnectedSourceAndLegacy(t *testing.T) {
+	if !connectedGeneration(obj{}, obj{}, false) {
+		t.Fatal("legacy rollout requires no generation observation")
+	}
+	step := obj{"source_id": "old", "release_id": "new", "target": "B"}
+	for _, online := range []bool{false, true} {
+		for _, release := range []string{"old", "new"} {
+			for _, fallback := range []string{"B", "C"} {
+				o := obj{"online": online, "release_id": release, "fallback": fallback}
+				want := online && release == "old" && fallback != "B"
+				if connectedGeneration(o, step, true) != want {
+					t.Fatal(o)
+				}
+			}
+		}
+	}
+}
