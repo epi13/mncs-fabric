@@ -70,11 +70,32 @@ jobs:
     env:
       # Pinned mncs-language revision the checked-in corpus was generated
       # and executed against. Bump with the corpus in the same commit.
+      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-stdlib/library
+      MNCS_LANGUAGE_DIR: ${{ github.workspace }}/mncs-stdlib
       MNCS_LANGUAGE_REV: 0216d6406c99705679014b6ea2461d710f98e0a7
     steps:
       - uses: actions/checkout@v4
         with:
+          path: current
+          persist-credentials: false
+      # The legacy generators and compatibility tests were retired from main.
+      # Run the same pinned consumer as ci.yml with current policy inputs.
+      - uses: actions/checkout@v4
+        with:
+          ref: feecfaa84e1291566ccb6689975fe94933569c0b
           path: mncs-fabric
+          persist-credentials: false
+      - name: Supply current policies and fixtures
+        run: |
+          cp -R current/mncs/. mncs-fabric/mncs/
+          cp -R current/development-pressure/reproducers/. mncs-fabric/development-pressure/reproducers/
+      - name: Check out the canonical library for the pinned executor
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: epi13/mncs-stdlib
+          ref: 4f138275e4b5bb9d813d8b3dcf6758eea7b55988
+          path: mncs-stdlib
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-language
@@ -96,7 +117,7 @@ jobs:
         working-directory: mncs-language
       - run: ./target/debug/mncs source-study ../mncs-fabric/mncs/fabric_management.mncs
         working-directory: mncs-language
-      - run: ./target/debug/mncs source-study library/std/platform.mncs
+      - run: ./target/debug/mncs source-study ../mncs-stdlib/library/std/platform.mncs
         working-directory: mncs-language
       - run: ./target/debug/mncs source-study ../mncs-fabric/mncs/fabric_reconnect.mncs
         working-directory: mncs-language
@@ -123,7 +144,9 @@ jobs:
           python3 mncs/gen_scheduler_rank_corpus.py
           python3 mncs/gen_work_item_corpus.py
           python3 development-pressure/reproducers/gen_text_probe_corpus.py
-          git diff --exit-code -- mncs/*corpus.json development-pressure/reproducers/*corpus.json
+          for corpus in mncs/*corpus.json development-pressure/reproducers/*corpus.json; do
+            cmp "$corpus" "../current/$corpus"
+          done
         working-directory: mncs-fabric
-      - run: MNCS_FABRIC_RUN_TOOLCHAIN_TESTS=1 MNCS_LANGUAGE_CLI=$GITHUB_WORKSPACE/mncs-language/target/debug/mncs MNCS_LIBRARY_PATH=$GITHUB_WORKSPACE/mncs-language/library python -m unittest tests.test_mncs_update_policy tests.test_mncs_capability_policy tests.test_mncs_management_policy tests.test_mncs_platform_decision tests.test_mncs_reconnect_policy tests.test_mncs_lifecycle_status tests.test_mncs_authority tests.test_mncs_availability tests.test_mncs_rollout_outcome tests.test_mncs_scheduler_rank tests.test_mncs_work_item tests.test_pressure_text_probe -v
+      - run: MNCS_FABRIC_RUN_TOOLCHAIN_TESTS=1 MNCS_LANGUAGE_CLI=$GITHUB_WORKSPACE/mncs-language/target/debug/mncs python -m unittest tests.test_mncs_update_policy tests.test_mncs_capability_policy tests.test_mncs_management_policy tests.test_mncs_platform_decision tests.test_mncs_reconnect_policy tests.test_mncs_lifecycle_status tests.test_mncs_authority tests.test_mncs_availability tests.test_mncs_rollout_outcome tests.test_mncs_scheduler_rank tests.test_mncs_work_item tests.test_pressure_text_probe -v
         working-directory: mncs-fabric
