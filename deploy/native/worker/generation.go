@@ -45,6 +45,9 @@ func generationObservation() obj {
 	ob := obj{"schema_version": generationSchema, "membership_id": cfg.RenewalMember,
 		"boot": boot, "slot": slot, "backing": backing, "trial": trial, "stage": init.Stage,
 		"target": cfg.InstallTarget, "handoff": handed, "hdmi": observationText("/sys/class/drm/card0-HDMI-A-1/enabled")}
+	if cfg.Cycle {
+		reportCycle(ob)
+	}
 	if cfg.ReceivePromotion {
 		ob["promotion"] = promotionSchema
 		ob["approval"] = approved

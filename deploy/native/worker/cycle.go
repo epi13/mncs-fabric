@@ -1,0 +1,65 @@
+package main
+
+import "os"
+
+// Only a validated heartbeat acknowledgement reaches this binding.
+// The volatile marker suppresses startup repair even during long jobs.
+var acknowledged bool
+
+func noteConnection() {
+	if !cfg.Cycle || acknowledged {
+		return
+	}
+	boot := observationText("/proc/sys/kernel/random/boot_id")
+	if len(boot) != 36 {
+		return
+	}
+	writeReleaseFile(mailbox, "online", []byte(boot+"\n"))
+	acknowledged = true
+}
+
+func reportCycle(o obj) {
+	intent, err := os.ReadFile("/etc/mncs-promotion.intent")
+	if err != nil || len(intent) == 0 || len(intent) > 1024 {
+		return
+	}
+	o["release_id"] = id(intent)
+	o["fallback"] = observationText("/etc/mncs-fallback")
+	o["repair_boot"] = observationText("/run/mncs-repair")
+	o["reboot_from"] = observationText("/var/lib/mncs-reboot-from")
+	o["outage_boot"] = observationText("/var/lib/mncs-outage")
+	o["online"] = acknowledged
+}
+
+func cyclePlan(plan obj, steps []any) bool {
+	if plan["schema_version"] != "mncs-fabric.cycle.v1" {
+		return false
+	}
+	active, previous := str(plan["start"]), str(plan["fallback"])
+	release := str(plan["start_id"])
+	seen := map[string]bool{release: true}
+	for _, v := range steps {
+		s := v.(obj)
+		target, next := str(s["target"]), str(s["release_id"])
+		// The package also binds this transition to the signed source firmware.
+		ok := len(next) == 71 && len(release) == 71 && !seen[next] && s["source_id"] == release && active != previous
+		if mncsStep(17, bit(active == target), bit(previous == target), bit(ok), 0, 0) != 1 {
+			return false
+		}
+		seen[next] = true
+		previous, active, release = active, target, next
+	}
+	return true
+}
+func connectedGeneration(o obj, step obj, source bool) bool {
+	if step["release_id"] == nil {
+		return true
+	}
+	if o["online"] != true {
+		return false
+	}
+	if source {
+		return o["release_id"] == step["source_id"] && o["fallback"] != step["target"]
+	}
+	return o["release_id"] == step["release_id"]
+}

@@ -58,15 +58,18 @@ func runRollout(args []string) {
 	check(len(args) == 5)
 	socket, worker, member := args[1], args[2], args[3]
 	plan := parse(read(args[4]))
-	check(plan["schema_version"] == "mncs-fabric.rollout.v1" && plan["worker"] == worker && plan["membership_id"] == member)
+	check(plan["worker"] == worker && plan["membership_id"] == member)
 	steps := plan["releases"].([]any)
 	check(len(steps) > 0 && len(steps) <= 16)
 	slot := str(plan["start"])
+	cyclic := cyclePlan(plan, steps)
+	check(cyclic || plan["schema_version"] == "mncs-fabric.rollout.v1")
+	fallback := plan["fallback"]
 	seen := map[string]bool{slot: true}
 	for i, v := range steps {
 		s := v.(obj)
 		target := str(s["target"])
-		check(!seen[target] && (s["expect"] == "promote" || (s["expect"] == "rollback" && i == len(steps)-1)))
+		check((cyclic || !seen[target]) && (s["expect"] == "promote" || (s["expect"] == "rollback" && i == len(steps)-1)))
 		seen[target] = true
 		f, e := os.Open(str(s["file"]))
 		must(e)
@@ -81,6 +84,9 @@ func runRollout(args []string) {
 		step := v.(obj)
 		for attempt := uint64(0); ; attempt++ {
 			source, o := observed(socket, worker, member)
+			if cyclic {
+				check(connectedGeneration(o, step, true) && o["fallback"] == fallback)
+			}
 			check(o != nil && o["slot"] == slot && o["trial"] == false && o["target"] == step["target"] && o["hdmi"] == "enabled" && o["handoff"] == "")
 			recordBoot("source", source)
 			sig := read(str(step["signature"]))
@@ -90,6 +96,7 @@ func runRollout(args []string) {
 				break
 			}
 		}
+		fallback = slot
 		slot = str(step["target"])
 	}
 }
@@ -110,6 +117,17 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64)
 			continue
 		}
 		boot := str(o["boot"])
+		if s["release_id"] != nil {
+			if o["online"] != true {
+				stable = time.Time{}
+				continue
+			}
+			if o["slot"] == s["target"] {
+				check(connectedGeneration(o, s, false) && o["fallback"] == start["slot"])
+			} else {
+				check(connectedGeneration(o, s, true))
+			}
+		}
 		gen := num(r["session_generation"])
 		if boot == start["boot"] {
 			if phase == 1 && o["handoff"] != "" {

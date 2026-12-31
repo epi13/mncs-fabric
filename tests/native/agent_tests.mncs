@@ -142,3 +142,11 @@ test retry_before_authorization_only() -> (result: TestResult) {
         && agent.step(16,3,4,1,0,1)==0;
     return from_assertion(equals_bool(true,ok,80402));
 }
+test retirement_excludes_current_and_fallback() -> (result: TestResult) {
+    let ok:bool=agent.step(17,0,0,1,0,0)==1
+        && agent.step(17,1,0,1,0,0)==0
+        && agent.step(17,0,1,1,0,0)==0
+        && agent.step(17,1,1,1,0,0)==0
+        && agent.step(17,0,0,0,0,0)==0;
+    return from_assertion(equals_bool(true,ok,80403));
+}

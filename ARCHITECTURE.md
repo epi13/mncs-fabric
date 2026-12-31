@@ -434,3 +434,21 @@ the next upload. Require a different normal boot and session on the
 candidate. The rollback test requires the prior slot on a new boot
 without a successful selector receipt. Unexpected transitions stop the
 plan. The operator outputs one JSON record per milestone.
+
+### Rotating Alpine generations
+
+Opt-in Cycle workers record the current boot ID in a volatile mailbox
+after the first authenticated heartbeat acknowledgement for the session.
+The marker survives worker restarts within that boot. The observation
+reports the hash of the exact embedded promotion intent as release_id,
+the protected fallback slot, acknowledgement and local recovery receipts.
+A slot name alone cannot identify a release after rotation.
+
+The operator accepts mncs-fabric.cycle.v1 with start_id, fallback and
+a chain of source_id and release_id values in addition to the existing
+rollout fields. Native event 17 excludes both protected slots. Preflight
+requires a distinct identity for every step. Live observations must
+agree with the source, target, fallback and boot transitions before
+the plan can progress. The original rollout format still forbids reuse.
+The worker has no new privileged command. Only the independently signed
+Alpine receiver can retire the fixed third slot or restart the board.

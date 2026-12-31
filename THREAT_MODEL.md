@@ -577,3 +577,20 @@ target and archive with a fresh boot scope. The operator must stop on
 post-authorization rejection. The receiver must preserve an existing root
 and verify its final digest before trying it again. Reuse staged records
 only for the same member, target, byte count, digest and signature.
+
+### Rotating slot identity and startup repair
+
+Reusing a slot can make an old observation look like a new deployment.
+Bind each step to the digest of a unique intent and require the expected
+fallback and a new acknowledged boot. Reject a broken chain, repeated
+identity and reuse of the active or fallback slot. A replayed package
+must also fail the receiver's local source selector and firmware checks
+before any retirement. The producer is trusted to construct these checks.
+An operator plan alone grants no authority to erase a slot.
+
+The worker can suppress startup repair by writing the volatile marker.
+Treat it and recovery reports as availability signals, never independent
+attestation or permission to promote. The local boot policy bounds resets
+during a controller outage. Losing contact after a successful heartbeat
+must not restart an active workload. These controls do not cover physical
+media replacement or a compromised privileged receiver.
