@@ -529,3 +529,15 @@ recover a revoked or expired identity, change keys or delegate signing.
 Continuous work can delay delivery. Unavailable storage or a broken
 transport can delay reconnection. A fresh job racing the idle boundary
 can see transient unavailability. No in-flight job is preempted for renewal.
+
+### Generation installation
+
+The admin socket can offer a detached release signature to one drained,
+idle member on its current normal boot. Offers expire after five minutes.
+The worker can report false telemetry or withhold the signature. Its
+observation is evidence from the enrolled machine, not remote attestation.
+The separate privileged Alpine installer must verify the producer signature
+and actual staged bytes against a fixed local target before arming tryboot.
+Boot and membership scope govern delivery. The offline signature itself
+authorizes a release pair and must be treated as reusable for that pair.
+Never place the producer key on a worker or in a controller message.

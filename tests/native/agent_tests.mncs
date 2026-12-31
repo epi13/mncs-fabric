@@ -93,3 +93,13 @@ test verified_idle_leaf() -> (result: TestResult) {
         && agent.step(11,2,1,1,101,100)==0;
     return from_assertion(equals_bool(true,ok,80139));
 }
+test generation_gate() -> (result: TestResult) {
+    let ok: bool = agent.step(12,2,1,1,1024,0)==1
+        && agent.step(12,3,1,1,100,0)==0
+        && agent.step(12,2,0,1,100,0)==0
+        && agent.step(12,2,1,0,100,0)==0
+        && agent.step(12,2,1,1,0,0)==0
+        && agent.step(12,2,1,1,1025,0)==0
+        && agent.step(12,2,1,1,100,1)==0;
+    return from_assertion(equals_bool(true,ok,80200));
+}

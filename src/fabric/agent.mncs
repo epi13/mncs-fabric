@@ -70,6 +70,12 @@ fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) 
     // Client identity renewal. Host reports the idle protocol phase,
     // exclusive client profile, CA and same-key verification, then UTC
     // expiration seconds for the old and candidate leaf respectively.
+    // Stage only an idle, locally opted-in, boot-bound authorization.
+    // The independent installer verifies the producer signature.
+    if event == 12 {
+        if phase == 2 && kind == 1 && amount > 0 && amount <= 1024 && limit == 0 { return 1; }
+        return 0;
+    }
     if event == 11 {
         if phase != 2 || kind != 1 || amount == 0 || limit <= amount { return 0; }
         return 1;

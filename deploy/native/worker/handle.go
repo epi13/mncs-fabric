@@ -75,6 +75,9 @@ func describe() obj {
 	if credential != nil {
 		desc["leaf"] = credential
 	}
+	if gen := generationObservation(); gen != nil {
+		desc["os_generation"] = gen
+	}
 	return signed(desc, "description_identity")
 }
 

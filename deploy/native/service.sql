@@ -142,6 +142,7 @@ CREATE TEMP VIEW routing AS SELECT *,step6(1,kind,CASE op
  WHEN 'enrollment.expire' THEN 32
  WHEN 'fleet.rollout' THEN 33
  WHEN 'worker.leaf.publish' THEN 34 WHEN 'worker.leaf.status' THEN 35
+ WHEN 'worker.generation.authorize' THEN 36 WHEN 'worker.generation.status' THEN 37
  ELSE 0 END,
  b->>'schema_version'='mncs-fabric.service-request.v0.1' AND json_type(b,'$.arguments')='object'
  AND length(CAST(a AS BLOB))<=65536 AND (SELECT count(*) FROM json_each(a))<=32
@@ -272,6 +273,28 @@ CREATE TEMP VIEW optional_ollama AS
     sum(name IN ('connectivity','execution') AND status='PASS')=2 AND
     sum(name IN ('repository_access','github','forge','inference','harness'))=5 FROM layers),
    (SELECT count(*) FROM layers WHERE name IN ('ollama','model_discovery') AND status='FAIL' AND applicable=1),0)=1;
+CREATE TABLE IF NOT EXISTS generation_offers(
+ worker TEXT NOT NULL REFERENCES nodes(id), member TEXT NOT NULL,
+ boot TEXT NOT NULL, target TEXT NOT NULL, signature TEXT NOT NULL,
+ issued INTEGER NOT NULL, PRIMARY KEY(worker,boot)
+);
+-- A trial requires an explicit operator drain, not just an empty queue.
+CREATE TEMP VIEW generation_ready AS SELECT n.id,n.member,
+ n.description->>'$.os_generation.boot' boot,n.description->>'$.os_generation.target' target
+ FROM nodes n WHERE n.enabled AND NOT n.revoked AND n.mode='DRAINED'
+ AND n.link>0 AND n.seen>=unixepoch()-25 AND n.probing IS NULL
+ AND n.description->>'$.os_generation.schema_version'='mncs-fabric.generation.v1'
+ AND n.description->>'$.os_generation.membership_id'=n.member
+ AND n.description->>'$.os_generation.trial'=0
+ AND step6(15,EXISTS(SELECT 1 FROM jobs WHERE worker=n.id AND phase<=5),
+ n.mode='DRAINED',n.description->>'$.os_generation.trial'=0,1,
+ NOT EXISTS(SELECT 1 FROM head WHERE worker=n.id))=1;
+CREATE TEMP VIEW idle_generation AS SELECT r.id,json_object(
+ 'schema_version','mncs-fabric.generation.v1','membership_id',r.member,
+ 'boot',r.boot,'target',r.target,'signature',o.signature) offer
+ FROM generation_ready r JOIN generation_offers o
+ ON o.worker=r.id AND o.member=r.member AND o.boot=r.boot AND o.target=r.target
+ WHERE unixepoch()-o.issued BETWEEN 0 AND 300;
 CREATE TABLE IF NOT EXISTS leaf_offers(
  worker TEXT PRIMARY KEY REFERENCES nodes(id), member TEXT NOT NULL,
  leaf TEXT NOT NULL, fingerprint TEXT NOT NULL, issued INTEGER NOT NULL
@@ -299,6 +322,23 @@ CREATE TEMP TRIGGER local_request AFTER INSERT ON input WHEN NEW.kind IN (1,2) B
  reason=CASE WHEN phase=5 THEN 'UNKNOWN: execution deadline elapsed' ELSE 'expired in queue' END
  WHERE phase<=5 AND expires<unixepoch();
  DELETE FROM issue;
+ INSERT INTO generation_offers
+ SELECT r.id,r.member,r.boot,r.target,a->>'signature',unixepoch()
+ FROM local JOIN generation_ready r ON r.id=a->>'worker_id'
+ WHERE route=36 AND a->>'schema_version'='mncs-fabric.generation.v1'
+ AND (SELECT count(*) FROM json_each(a))=6 AND json_type(a,'$.signature')='text'
+ AND r.member=a->>'membership_id' AND r.boot=a->>'boot' AND r.target=a->>'target'
+ AND length(r.boot)=36 AND length(r.target) BETWEEN 1 AND 64
+ AND step6(15,0,1,1,length(CAST(a->>'signature' AS BLOB)),1)=1
+ AND NOT EXISTS(SELECT 1 FROM generation_offers WHERE worker=r.id AND boot=r.boot);
+ INSERT INTO answer SELECT json_object('worker_id',n.id,'membership_id',n.member,
+ 'mode',n.mode,'session_generation',n.generation,'observed_at',n.seen,
+ 'observation',json(n.description->'os_generation'),'authorized_at',o.issued,
+ 'authorization_digest',CASE WHEN o.signature IS NOT NULL THEN digest(o.signature) END),NULL
+ FROM local JOIN nodes n ON n.id=a->>'worker_id' LEFT JOIN generation_offers o
+ ON o.worker=n.id AND o.boot=n.description->>'$.os_generation.boot' AND o.member=n.member
+ WHERE ((route=36 AND changes()=1) OR (route=37 AND (SELECT count(*) FROM json_each(a))=1))
+ AND n.enabled AND NOT n.revoked;
  -- Admin may queue only a public certificate for an active online
  -- enrollment. No key, CSR, callback, host path or command is accepted.
  INSERT INTO leaf_offers
@@ -682,6 +722,10 @@ CREATE TEMP TRIGGER traffic AFTER INSERT ON input WHEN NEW.kind BETWEEN 3 AND 8 
  DELETE FROM send;
  INSERT INTO send SELECT 'worker.heartbeat.ack','ack-'||sid,'worker-session',
  CASE WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
+ AND EXISTS(SELECT 1 FROM idle_generation WHERE id=NEW.peer)
+ THEN json_object('session_id',sid,'generation',generation,'command',NULL,
+ 'installation',json((SELECT offer FROM idle_generation WHERE id=NEW.peer)))
+ WHEN NEW.b->>'message_type'='worker.heartbeat' AND NOT EXISTS(SELECT 1 FROM msg)
  AND EXISTS(SELECT 1 FROM idle_leaf WHERE id=NEW.peer)
  THEN json_object('session_id',sid,'generation',generation,'command',NULL,
  'leaf',json((SELECT offer FROM idle_leaf WHERE id=NEW.peer)))

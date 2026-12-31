@@ -387,3 +387,14 @@ Worker TLS verification precedes the agent reducer's activation decision.
 A synced same-volume replacement and normal reconnect reload the key pair
 in the same process. An execution response alone never triggers rotation.
 Old descriptions and direct workers do not negotiate this extension.
+
+### Optional generation observation and handoff
+
+Opted-in Linux session workers report os_generation in their description.
+Use worker.generation.status SOCKET WORKER to inspect the boot and slot.
+After draining, worker.generation.authorize SOCKET WORKER MEMBER BOOT TARGET
+reads a detached signature of at most 1024 bytes from stdin. A heartbeat
+without an execution command can deliver it to the fixed volatile mailbox.
+The OS owns installation and rollback. Confirm the trial and return boots
+with fresh observations before resuming scheduling. A handoff alone proves
+neither a successful installation nor a successful boot.

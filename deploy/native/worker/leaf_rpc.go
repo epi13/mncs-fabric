@@ -14,7 +14,7 @@ import (
 )
 
 func leafRPC(args []string) {
-	check(len(args) == 3 || len(args) == 4)
+	check(len(args) == 3 || len(args) == 4 || len(args) == 6)
 	op, socket, worker := args[0], args[1], args[2]
 	a := obj{"worker_id": worker}
 	switch op {
@@ -30,7 +30,17 @@ func leafRPC(args []string) {
 		a["schema_version"] = leafSchema
 		a["membership_id"] = args[3]
 		a["certificate"] = string(pem.EncodeToMemory(b))
-	case "worker.leaf.status":
+	case "worker.generation.authorize":
+		check(len(args) == 6)
+		data, e := io.ReadAll(io.LimitReader(os.Stdin, 1025))
+		must(e)
+		check(len(data) > 0 && len(data) <= 1024)
+		a["schema_version"] = generationSchema
+		a["membership_id"] = args[3]
+		a["boot"] = args[4]
+		a["target"] = args[5]
+		a["signature"] = string(data)
+	case "worker.leaf.status", "worker.generation.status":
 		check(len(args) == 3)
 	case "execution.list":
 		check(len(args) == 3 && worker == "all")

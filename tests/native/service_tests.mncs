@@ -66,3 +66,13 @@ test operator_only_idle_leaf() -> (result: TestResult) {
         && svc.transition(14,0,1,1,1024,0)==0;
     return from_assertion(equals_bool(true,ok,80110));
 }
+test generation_gate() -> (result: TestResult) {
+    let ok: bool = svc.transition(15,0,1,1,1024,1)==1
+        && svc.transition(15,3,1,1,100,1)==0
+        && svc.transition(15,0,0,1,100,1)==0
+        && svc.transition(15,0,1,0,100,1)==0
+        && svc.transition(15,0,1,1,0,1)==0
+        && svc.transition(15,0,1,1,1025,1)==0
+        && svc.transition(15,0,1,1,100,0)==0;
+    return from_assertion(equals_bool(true,ok,80201));
+}
