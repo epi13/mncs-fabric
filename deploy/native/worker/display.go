@@ -157,9 +157,9 @@ func displayObservation(boot string) obj {
 		return m
 	}
 	if _, err := os.Stat("/etc/mncs-display.json"); err == nil {
-		var draws, first, inputs, last, worst, probe uint64
-		n, e := fmt.Sscan(pulse, &seq, &observed, &stamp, &draws, &first, &inputs, &last, &worst, &probe)
-		if n != 9 || e != nil || draws < 2 || draws > seq || first == 0 || probe != 1 || last > worst {
+		var draws, first, inputs, last, worst, probe, w, h, raster, probeMS uint64
+		n, e := fmt.Sscan(pulse, &seq, &observed, &stamp, &draws, &first, &inputs, &last, &worst, &probe, &w, &h, &raster, &probeMS)
+		if n != 13 || w < 780 || w > 4096 || h < 390 || h > 2160 || raster > 4294967295 || probeMS > 18000 || e != nil || draws < 2 || draws > seq || first == 0 || probe != 1 || last > worst {
 			return m
 		}
 		m["presentations"] = draws
@@ -168,6 +168,11 @@ func displayObservation(boot string) obj {
 		m["last_ms"] = last
 		m["max_ms"] = worst
 		m["navigation"] = true
+		m["logical_width"] = w
+		m["logical_height"] = h
+		m["first_raster_fnv32"] = raster
+		m["navigation_ms"] = probeMS
+		m["demo_verified"] = true
 	}
 	m["frames"] = seq
 	moved := displayClock.advance(boot, pid, seq, now)
