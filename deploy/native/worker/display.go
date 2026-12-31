@@ -162,6 +162,20 @@ func displayObservation(boot string) obj {
 		if n != 13 || w < 780 || w > 4096 || h < 390 || h > 2160 || raster > 4294967295 || probeMS > 18000 || e != nil || draws < 2 || draws > seq || first == 0 || probe != 1 || last > worst {
 			return m
 		}
+		fields := strings.Fields(pulse)
+		if len(fields) != 13 {
+			if len(fields) != 16 {
+				return m
+			}
+			var elapsed, pixels, full uint64
+			n, e = fmt.Sscan(strings.Join(fields[13:], " "), &elapsed, &pixels, &full)
+			if n != 3 || e != nil || elapsed > 18000 || pixels == 0 || pixels > full {
+				return m
+			}
+			m["last_render_ms"] = elapsed
+			m["raster_pixels"] = pixels
+			m["full_pixels"] = full
+		}
 		m["presentations"] = draws
 		m["first_ms"] = first
 		m["inputs"] = inputs
