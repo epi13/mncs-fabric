@@ -209,6 +209,7 @@ func displayObservation(boot string) obj {
 		m["first_raster_fnv32"] = raster
 		m["navigation_ms"] = probeMS
 		m["demo_verified"] = true
+		graphicsObservation(m, pid, inputs)
 	}
 	m["frames"] = seq
 	moved := displayClock.advance(boot, pid, seq, now)
