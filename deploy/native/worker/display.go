@@ -76,6 +76,7 @@ func procUI(m obj, desktop, screen uint64) bool {
 	paths, _ := os.ReadDir("/proc")
 	var ticks, rss, peak, start, terminal, renderer, owner uint64
 	var count int
+	var anon, file, shared uint64
 	for _, entry := range paths {
 		pid := counter(entry.Name())
 		if pid < 2 {
@@ -107,15 +108,36 @@ func procUI(m obj, desktop, screen uint64) bool {
 		}
 		count++
 		ticks += counter(v[13]) + counter(v[14])
-		rss += counter(v[23]) * 4
+		resident := counter(v[23]) * uint64(os.Getpagesize()/1024)
+		rss += resident
+		if pid == screen {
+			m["renderer_kib"] = resident
+			m["renderer_ticks"] = counter(v[13]) + counter(v[14])
+		}
+		if pid == desktop {
+			m["desktop_kib"] = resident
+			m["desktop_ticks"] = counter(v[13]) + counter(v[14])
+		}
 		a := procFields(path + "status")
 		for i, x := range a {
-			if x == "VmHWM:" && i+1 < len(a) {
-				peak += counter(a[i+1])
+			if i+1 >= len(a) {
 				break
+			}
+			switch x {
+			case "VmHWM:":
+				peak += counter(a[i+1])
+			case "RssAnon:":
+				anon += counter(a[i+1])
+			case "RssFile:":
+				file += counter(a[i+1])
+			case "RssShmem:":
+				shared += counter(a[i+1])
 			}
 		}
 	}
+	m["rss_anon_kib"] = anon
+	m["rss_file_kib"] = file
+	m["rss_shmem_kib"] = shared
 	m["ui_ticks"] = ticks
 	m["rss_kib"] = rss
 	m["sum_hwm_kib"] = peak
