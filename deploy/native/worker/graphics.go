@@ -30,7 +30,7 @@ func addGraphics(m obj, screen, inputs uint64, raw, io string, now uint64) {
 		m["consumer_write_bytes"] = v[2]
 	}
 	v := counters(raw, 18)
-	if v == nil || v[0] != screen || v[1] != inputs || v[2] > v[3] || v[7] > 1200 || v[8] > 60000000 || v[9] > v[10] || v[10] > v[11] || v[12] > v[7] || v[13] > v[14] || v[14] > v[15] {
+	if v == nil || v[0] != screen || v[1] != inputs || v[2] > v[3] || v[7] > 2400 || v[8] > 60000000 || v[9] > v[10] || v[10] > v[11] || v[12] > v[7] || v[13] > v[14] || v[14] > v[15] {
 		return
 	}
 	for i, key := range []string{"input_p50_ms", "input_p95_ms", "prepare_ms", "input_render_ms", "desktop_write_bytes"} {
