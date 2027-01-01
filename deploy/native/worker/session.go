@@ -206,6 +206,7 @@ func session(c *tls.Conn, t *tls.Config) {
 		check(phase == 3)
 		cmd := a["command"].(obj)
 		validate(cmd)
+		noteCommand()
 		send(c, handle(cmd))
 		ack = receive(c)
 		a = ack["payload"].(obj)

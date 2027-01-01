@@ -5,6 +5,17 @@ module mncs.fabric.agent.v1;
 // Zero always refuses. All byte counts are measured after decoding.
 fn step(event: u64, phase: u64, kind: u64, valid: u64, amount: u64, limit: u64) -> (result: u64) {
     if valid != 1 { return 0; }
+    // Independent normal boot must sustain the same renderer across
+    // a full observation window, with more than one progress sample.
+    if event == 22 {
+        if phase==5 && kind==1 && amount>=25 && limit>=2 {return 1;}
+        return 0;
+    }
+    // Fresh display acknowledgements, live process group and bounded RSS.
+    if event == 21 {
+        if phase == 1 && kind == 1 && amount > 0 && amount <= limit && limit <= 196608 {return 1;}
+        return 0;
+    }
     // Build measurements. Phase and kind indicate declared source and
     // helper digests. Legacy offers omit both. Otherwise both must match.
     if event == 19 {

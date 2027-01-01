@@ -512,3 +512,12 @@ the signed offer and the last two lines of the signed promotion intent.
 The Linux worker reports the packaged source identity and hashes the
 installed recovery executable. Check both on the trial and normal boot.
 Older offers without either field retain the original behavior.
+
+With /etc/mncs-display.sha256 provisioned, a generation can include
+a mncs-fabric.display.v1 observation. The optional signed display_image
+offer field pins the display archive in the intent. The follower waits
+for a matching healthy display. The worker separately checks its local
+expectation before forwarding an approval. A frozen heartbeat, changed
+renderer or excessive resident set disqualifies the observation.
+Linux CPU counters use USER_HZ. RSS sums include shared pages, and the
+sum of process high water marks is not a simultaneous peak.

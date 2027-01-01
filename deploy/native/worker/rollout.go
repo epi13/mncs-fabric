@@ -29,6 +29,9 @@ func receivePromotion(raw any, phase uint64) {
 	}
 	cur := generationObservation()
 	sig, ok := p["signature"].(string)
+	if expected := observationText("/etc/mncs-display.sha256"); expected != "" && !displayOK(cur, obj{"display_image": expected}) {
+		return
+	}
 	valid := ok && promotionBound(p, cur) && strings.HasPrefix(sig, "-----BEGIN SSH SIGNATURE-----\n") && strings.HasSuffix(sig, "-----END SSH SIGNATURE-----\n")
 	if mncsStep(14, phase, bit(valid), 1, uint64(len(sig)), bit(cur["trial"] == true)) != 1 {
 		return
@@ -107,6 +110,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 	deadline := time.Now().Add(35 * time.Minute)
 	var trial string
 	var stable time.Time
+	var normal normalWindow
 	var trialSession uint64
 	var passed bool
 	if journal != nil {
@@ -125,6 +129,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 		r, o := observed(socket, worker, member)
 		if o == nil {
 			stable = time.Time{}
+			normal = normalWindow{}
 			continue
 		}
 		if journal != nil {
@@ -134,6 +139,7 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 		if s["release_id"] != nil {
 			if o["online"] != true {
 				stable = time.Time{}
+				normal = normalWindow{}
 				continue
 			}
 			if o["slot"] == s["target"] {
@@ -162,8 +168,9 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 			}
 			check(boot == trial)
 			if phase == 3 {
-				if o["hdmi"] != "enabled" || gen != trialSession {
+				if !displayOK(o, s) || o["hdmi"] != "enabled" || gen != trialSession {
 					stable = time.Time{}
+					normal = normalWindow{}
 					trialSession = gen
 					continue
 				}
@@ -199,7 +206,8 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 			return true
 		}
 		check(phase == 5 && boot != trial && gen > trialSession && o["trial"] == false && o["handoff"] == "")
-		if o["hdmi"] != "enabled" {
+		if o["hdmi"] != "enabled" || (o["slot"] == s["target"] && !displayOK(o, s)) {
+			normal = normalWindow{}
 			continue
 		}
 		if o["slot"] == start["slot"] {
@@ -208,10 +216,31 @@ func followRelease(socket, worker, member string, s, source obj, attempt uint64,
 			check(s["expect"] == "rollback")
 			return false
 		}
+		if _, required := s["display_image"]; required {
+			d := o["display"].(obj)
+			if !normal.observe(boot, gen, num(d["screen"]), num(d["frames"]), time.Now()) {
+				continue
+			}
+		}
 		check(mncsStep(15, phase, 3, bit(o["slot"] == s["target"] && o["archive"] == s["archive"]), 0, bit(passed)) == 6)
 		record("promoted", r)
 		check(s["expect"] == "promote")
 		return false
 	}
 	panic("rollout observation deadline")
+}
+
+type normalWindow struct {
+	boot                  string
+	gen, pid, first, last uint64
+	since                 time.Time
+}
+
+func (v *normalWindow) observe(boot string, gen, pid, seq uint64, now time.Time) bool {
+	if v.boot != boot || v.gen != gen || v.pid != pid || seq < v.last || v.since.IsZero() {
+		*v = normalWindow{boot, gen, pid, seq, seq, now}
+		return false
+	}
+	v.last = seq
+	return mncsStep(22, 5, 1, bit(pid > 1 && gen > 0 && !now.Before(v.since)), uint64(now.Sub(v.since)/time.Second), seq-v.first) == 1
 }

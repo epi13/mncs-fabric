@@ -1,12 +1,36 @@
 package main
 
-import "os"
+import (
+	"os"
+	"time"
+)
+
+var lastPulse time.Time
 
 // Only a validated heartbeat acknowledgement reaches this binding.
 // The volatile marker suppresses startup repair even during long jobs.
 var acknowledged bool
 
+// A validated command owns this synchronous session until the reply.
+// Do not present that gap as a network failure or forge a heartbeat.
+func noteCommand() {
+	if cfg.Cycle {
+		const path = "/run/mncs-fabric-live"
+		if _, e := os.Stat(path); e == nil {
+			if os.WriteFile(path, []byte("2\n"), 0644) == nil {
+				lastPulse = time.Time{}
+			}
+		}
+	}
+}
 func noteConnection() {
+	if cfg.Cycle && time.Since(lastPulse) >= 6*time.Second {
+		if _, err := os.Stat("/run/mncs-fabric-live"); err == nil {
+			if os.WriteFile("/run/mncs-fabric-live", []byte("1\n"), 0644) == nil {
+				lastPulse = time.Now()
+			}
+		}
+	}
 	if !cfg.Cycle || acknowledged {
 		return
 	}
